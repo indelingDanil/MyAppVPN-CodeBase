@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- "Российские приложения без VPN" (Settings → Приложения и сеть) -->
+    <string name="ru_bypass_title">Российские приложения без VPN</string>
+    <string name="ru_bypass_subtitle">Банки, Госуслуги, Яндекс, маркетплейсы и российские сайты — без VPN</string>
+    <string name="ru_bypass_include_hint">В режиме «Только выбранные через VPN» они просто убираются из списка</string>
+    <string name="ru_bypass_found_title">Найденные приложения</string>
+    <plurals name="ru_bypass_found_count">
+        <item quantity="one">Найдено %d приложение</item>
+        <item quantity="few">Найдено %d приложения</item>
+        <item quantity="many">Найдено %d приложений</item>
+        <item quantity="other">Найдено %d приложения</item>
+    </plurals>
+    <string name="ru_bypass_none_found">Российских приложений не найдено</string>
+    <string name="ru_bypass_dialog_title">Работают без VPN</string>
+    <string name="ru_bypass_dialog_close">Закрыть</string>
+</resources>

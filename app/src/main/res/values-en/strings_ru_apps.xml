@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ru_bypass_title">Russian apps without VPN</string>
+    <string name="ru_bypass_subtitle">Banks, Gosuslugi, Yandex, marketplaces and Russian sites go direct</string>
+    <string name="ru_bypass_include_hint">In “Only selected via VPN” mode they are simply removed from the list</string>
+    <string name="ru_bypass_found_title">Apps found</string>
+    <plurals name="ru_bypass_found_count">
+        <item quantity="one">%d app found</item>
+        <item quantity="other">%d apps found</item>
+    </plurals>
+    <string name="ru_bypass_none_found">No Russian apps found</string>
+    <string name="ru_bypass_dialog_title">Bypassing the VPN</string>
+    <string name="ru_bypass_dialog_close">Close</string>
+</resources>
