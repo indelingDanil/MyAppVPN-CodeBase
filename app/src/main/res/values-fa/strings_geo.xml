@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="geo_update_title">پایگاه‌های مسیریابی</string>
+    <string name="geo_update_button">به‌روزرسانی پایگاه‌ها</string>
+    <string name="geo_current_bundled">همراه برنامه. برای به‌روزرسانی ضربه بزنید</string>
+    <string name="geo_current_downloaded">به‌روزشده %1$s · نسخه %2$s</string>
+    <string name="geo_last_check">آخرین بررسی: %1$s</string>
+    <string name="geo_update_hint">پایگاه‌های جدید از اتصال بعدی استفاده می‌شوند و نیازی به راه‌اندازی مجدد نیست. هفته‌ای یک بار از طریق Wi-Fi یا هنگام شارژ خودکار به‌روز می‌شوند</string>
+    <string name="geo_state_waiting">در انتظار اتصال به اینترنت…</string>
+    <string name="geo_state_checking">بررسی به‌روزرسانی…</string>
+    <string name="geo_state_downloading">در حال دانلود…</string>
+    <string name="geo_state_validating">بررسی فایل‌ها…</string>
+    <string name="geo_state_installing">در حال نصب…</string>
+    <string name="geo_result_updated">پایگاه‌ها به‌روز شدند</string>
+    <string name="geo_result_up_to_date">آخرین نسخه نصب است</string>
+    <string name="geo_result_unreachable">منابع در دسترس نیستند. با VPN روشن دوباره امتحان کنید</string>
+    <string name="geo_result_download_failed">دانلود پایگاه‌ها ممکن نشد. بعداً امتحان کنید</string>
+    <string name="geo_result_invalid">فایل‌های دانلودشده از بررسی رد شدند، نسخه فعلی حفظ شد</string>
+    <string name="geo_result_no_space">فضای کافی روی دستگاه نیست</string>
+    <string name="geo_result_install_failed">نصب ممکن نشد، پایگاه‌های فعلی حفظ شدند</string>
+</resources>

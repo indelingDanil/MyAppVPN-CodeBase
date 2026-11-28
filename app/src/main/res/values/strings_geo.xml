@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings → Diagnostics: geoip.dat / geosite.dat (routing databases) -->
+    <string name="geo_update_title">Базы маршрутизации</string>
+    <string name="geo_update_button">Обновить базы</string>
+    <string name="geo_current_bundled">Встроенные в приложение. Нажмите, чтобы обновить</string>
+    <string name="geo_current_downloaded">Обновлены %1$s · версия %2$s</string>
+    <string name="geo_last_check">Последняя проверка: %1$s</string>
+    <string name="geo_update_hint">Новые базы подхватываются при следующем подключении, перезапуск не нужен. Раз в неделю обновляются сами, по Wi-Fi или на зарядке</string>
+    <string name="geo_state_waiting">Ждём подключения к интернету…</string>
+    <string name="geo_state_checking">Проверяем обновления…</string>
+    <string name="geo_state_downloading">Скачиваем…</string>
+    <string name="geo_state_validating">Проверяем файлы…</string>
+    <string name="geo_state_installing">Устанавливаем…</string>
+    <string name="geo_result_updated">Базы обновлены</string>
+    <string name="geo_result_up_to_date">Уже последняя версия</string>
+    <string name="geo_result_unreachable">Источники недоступны. Попробуйте с включённым VPN</string>
+    <string name="geo_result_download_failed">Не удалось скачать базы. Попробуйте позже</string>
+    <string name="geo_result_invalid">Скачанные файлы не прошли проверку, оставлены текущие</string>
+    <string name="geo_result_no_space">Не хватает места на устройстве</string>
+    <string name="geo_result_install_failed">Не удалось установить, оставлены текущие базы</string>
+</resources>

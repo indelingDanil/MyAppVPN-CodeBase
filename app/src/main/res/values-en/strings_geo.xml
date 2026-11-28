@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="geo_update_title">Routing databases</string>
+    <string name="geo_update_button">Update databases</string>
+    <string name="geo_current_bundled">Bundled with the app. Tap to update</string>
+    <string name="geo_current_downloaded">Updated %1$s · version %2$s</string>
+    <string name="geo_last_check">Last check: %1$s</string>
+    <string name="geo_update_hint">New databases are used from the next connection, no restart needed. They update on their own once a week over Wi-Fi or while charging</string>
+    <string name="geo_state_waiting">Waiting for an internet connection…</string>
+    <string name="geo_state_checking">Checking for updates…</string>
+    <string name="geo_state_downloading">Downloading…</string>
+    <string name="geo_state_validating">Checking files…</string>
+    <string name="geo_state_installing">Installing…</string>
+    <string name="geo_result_updated">Databases updated</string>
+    <string name="geo_result_up_to_date">Already up to date</string>
+    <string name="geo_result_unreachable">Sources unreachable. Try again with the VPN on</string>
+    <string name="geo_result_download_failed">Could not download the databases. Try again later</string>
+    <string name="geo_result_invalid">Downloaded files failed the check, the current ones are kept</string>
+    <string name="geo_result_no_space">Not enough free space on the device</string>
+    <string name="geo_result_install_failed">Could not install, the current databases are kept</string>
+</resources>

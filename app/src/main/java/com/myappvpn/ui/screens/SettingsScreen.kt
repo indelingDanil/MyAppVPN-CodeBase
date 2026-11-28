@@ -277,6 +277,9 @@ fun SettingsScreen(
                 ),
                 onClick = { if (!devReportRunning) devReportViewModel.run() }
             )
+            SettingsDivider()
+            // geoip/geosite: current version + "Обновить базы" (weekly auto-update otherwise).
+            GeoDataSettingsItem()
         }
 
         // About

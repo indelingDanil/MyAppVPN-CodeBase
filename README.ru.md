@@ -90,7 +90,7 @@ git clone https://github.com/indelingDanil/MyAppVPN-CodeBase.git
 cd MyAppVPN-CodeBase
 ```
 
-`geoip.dat` и `geosite.dat` не хранятся в git, но они обязательны: APK без них соберётся, а Xray не запустится (конфиг использует `geoip:private`). Возьмите их из архива [релиза Xray-core](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9) и положите в `app/src/main/assets/xray/`. При первом запуске приложение копирует их в свою папку; конфиг Xray использует `geoip:private`.
+`geoip.dat` и `geosite.dat` не хранятся в git, но они обязательны: APK без них соберётся, а Xray не запустится (конфиг использует `geoip:private`). Возьмите их из последнего релиза [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest) (не из архива Xray-core: в его geoip нет нужных маршрутизации тегов) и положите в `app/src/main/assets/xray/`. Приложение распаковывает их в свою папку и раз в неделю обновляет из того же проекта (с проверкой контрольной суммы и `xray run -test` перед заменой; Настройки → Диагностика → Базы маршрутизации).
 
 ### 2. Собрать APK
 

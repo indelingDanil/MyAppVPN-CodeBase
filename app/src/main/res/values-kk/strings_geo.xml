@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="geo_update_title">Маршруттау базалары</string>
+    <string name="geo_update_button">Базаларды жаңарту</string>
+    <string name="geo_current_bundled">Қолданбаға кірістірілген. Жаңарту үшін басыңыз</string>
+    <string name="geo_current_downloaded">Жаңартылды: %1$s · нұсқа %2$s</string>
+    <string name="geo_last_check">Соңғы тексеру: %1$s</string>
+    <string name="geo_update_hint">Жаңа базалар келесі қосылған кезде қолданылады, қайта іске қосу қажет емес. Аптасына бір рет Wi-Fi арқылы немесе зарядталып тұрғанда өздігінен жаңарады</string>
+    <string name="geo_state_waiting">Интернет байланысы күтілуде…</string>
+    <string name="geo_state_checking">Жаңартулар тексерілуде…</string>
+    <string name="geo_state_downloading">Жүктелуде…</string>
+    <string name="geo_state_validating">Файлдар тексерілуде…</string>
+    <string name="geo_state_installing">Орнатылуда…</string>
+    <string name="geo_result_updated">Базалар жаңартылды</string>
+    <string name="geo_result_up_to_date">Ең соңғы нұсқа орнатылған</string>
+    <string name="geo_result_unreachable">Дереккөздер қолжетімсіз. VPN қосулы кезде қайталап көріңіз</string>
+    <string name="geo_result_download_failed">Базаларды жүктеу мүмкін болмады. Кейінірек қайталаңыз</string>
+    <string name="geo_result_invalid">Жүктелген файлдар тексеруден өтпеді, ағымдағылары қалдырылды</string>
+    <string name="geo_result_no_space">Құрылғыда бос орын жеткіліксіз</string>
+    <string name="geo_result_install_failed">Орнату мүмкін болмады, ағымдағы базалар қалдырылды</string>
+</resources>

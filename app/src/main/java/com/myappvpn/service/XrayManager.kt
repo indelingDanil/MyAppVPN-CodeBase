@@ -2,6 +2,7 @@ package com.myappvpn.service
 
 import android.content.Context
 import android.util.Log
+import com.myappvpn.data.geo.GeoDataStore
 import com.myappvpn.util.BinaryInstaller
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -58,10 +59,11 @@ class XrayManager(private val context: Context) {
     @Volatile var lastStartError: String? = null
         private set
 
-    suspend fun start(xrayConfigJson: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun start(xrayConfigJson: String, allowGeoRecovery: Boolean = true): Boolean = withContext(Dispatchers.IO) {
         stop() // ensure clean state
         deleteApiSocket()
         lastStartError = null
+        var geoDataError = false
 
         try {
             val xrayBin = BinaryInstaller.getXrayBinaryPath(context)
@@ -91,6 +93,7 @@ class XrayManager(private val context: Context) {
                             if (lower.contains("failed to load config") || lower.contains("failed to build")) {
                                 lastStartError = line
                             }
+                            if (lower.contains("common/geodata")) geoDataError = true
                             val isError = ERROR_KEYWORDS.any { lower.contains(it) }
                             if (isError) _recentErrorCount.incrementAndGet()
                             if (com.myappvpn.BuildConfig.DEBUG) {
@@ -118,6 +121,14 @@ class XrayManager(private val context: Context) {
             delay(STARTUP_WAIT_MS)
 
             val alive = proc.isAlive
+            if (!alive && geoDataError && allowGeoRecovery) {
+                // geoip/geosite unreadable (damaged on disk): fall back to the previous set or the
+                // bundled assets and retry once.
+                Log.w(TAG, "Xray rejected geo files — recovering and retrying")
+                if (GeoDataStore.forContext(context).recover() != null) {
+                    return@withContext start(xrayConfigJson, allowGeoRecovery = false)
+                }
+            }
             if (alive) Log.i(TAG, "XRay started successfully")
             else Log.e(TAG, "XRay process died immediately")
             alive
