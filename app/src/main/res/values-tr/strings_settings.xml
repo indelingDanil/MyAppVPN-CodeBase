@@ -17,7 +17,7 @@
     <string name="settings_killswitch_subtitle">Tünel koparsa trafiği engeller — gerçek IP adresiniz sızmaz</string>
     <string name="settings_killswitch_off_warning">⚠ Kapalı: tünel koparsa trafik VPN\'i atlayarak doğrudan gidebilir.</string>
     <string name="settings_tls_fragment_title">DPI atlatma (TLS parçalama)</string>
-    <string name="settings_tls_fragment_subtitle">Sunucuya yapılan TLS bağlantısının başlangıcını böler, böylece basit DPI sunucu adını okuyamaz. Operatörünüz bağlantıları engelliyorsa yardımcı olabilir; bağlanma yavaşlayabilir. Varsayılan olarak kapalı.</string>
+    <string name="settings_tls_fragment_subtitle">Normal TLS kullanan sunucularda TLS bağlantısının başlangıcını böler, böylece basit DPI sunucu adını okuyamaz. REALITY sunucularını etkilemez. Bağlanmayı yavaşlatabilir. Varsayılan olarak kapalı.</string>
     <string name="settings_split_title">Bölünmüş tünel</string>
     <string name="settings_split_subtitle">VPN olmadan çalışacak uygulamaları seçin</string>
     <string name="settings_split_manage_title">Uygulamaları seç</string>

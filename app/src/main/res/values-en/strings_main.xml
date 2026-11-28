@@ -44,7 +44,13 @@
     <string name="home_status_connected_checking">Connected, checking…</string>
     <string name="home_status_no_internet">Connected, but no internet</string>
     <string name="home_no_internet_manual">No internet access through this server</string>
-    <string name="home_no_internet_auto">No internet access through this server — trying others</string>
+    <!-- Auto: honest search states (SEARCHING / EXHAUSTED) -->
+    <string name="home_status_exhausted">No working server found</string>
+    <string name="home_searching_progress">Looking for a working server… (checked %1$d of %2$d)</string>
+    <string name="home_exhausted_retry_at">No working servers found on this network. Retrying at %1$s</string>
+    <string name="home_exhausted_retrying">No working servers found on this network. Searching again…</string>
+    <string name="home_retry_now">Retry now</string>
+    <string name="home_exhausted_hint">Try another network (Wi-Fi/mobile) or add your own subscription</string>
     <string name="home_pick_other_server">Other server</string>
     <string name="home_hotspot_title">Sharing via hotspot</string>
     <string name="home_hotspot_subtitle">HTTP %1$s:%2$d · tap for instructions</string>

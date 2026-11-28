@@ -17,7 +17,7 @@
     <string name="settings_killswitch_subtitle">اگر تونل قطع شود ترافیک مسدود می‌شود — IP واقعی شما فاش نمی‌شود</string>
     <string name="settings_killswitch_off_warning">⚠ خاموش: اگر تونل قطع شود، ترافیک ممکن است مستقیم و بدون VPN عبور کند.</string>
     <string name="settings_tls_fragment_title">دور زدن DPI (تکه‌تکه کردن TLS)</string>
-    <string name="settings_tls_fragment_subtitle">ابتدای اتصال TLS به سرور را تکه‌تکه می‌کند تا DPI ساده نتواند نام سرور را بخواند. اگر اپراتور شما اتصال‌ها را مسدود می‌کند ممکن است کمک کند؛ اتصال ممکن است کندتر شود. به‌طور پیش‌فرض خاموش است.</string>
+    <string name="settings_tls_fragment_subtitle">ابتدای اتصال TLS را برای سرورهای دارای TLS معمولی تکه‌تکه می‌کند تا DPI ساده نتواند نام سرور را بخواند. روی سرورهای REALITY اثری ندارد. ممکن است برقراری اتصال را کندتر کند. به‌طور پیش‌فرض خاموش است.</string>
     <string name="settings_split_title">تونل‌زنی تفکیکی</string>
     <string name="settings_split_subtitle">برنامه‌هایی را انتخاب کنید که بدون VPN کار می‌کنند</string>
     <string name="settings_split_manage_title">انتخاب برنامه‌ها</string>

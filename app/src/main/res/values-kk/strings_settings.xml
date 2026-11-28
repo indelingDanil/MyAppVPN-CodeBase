@@ -17,7 +17,7 @@
     <string name="settings_killswitch_subtitle">Туннель үзілсе, трафикті бұғаттайды — нақты IP мекенжайыңыз ашылып қалмайды</string>
     <string name="settings_killswitch_off_warning">⚠ Өшірулі: туннель үзілсе, трафик VPN-ді айналып, тікелей өтуі мүмкін.</string>
     <string name="settings_tls_fragment_title">DPI айналып өту (TLS фрагменттеу)</string>
-    <string name="settings_tls_fragment_subtitle">Серверге TLS қосылымының басын бөліктерге бөледі, сондықтан қарапайым DPI сервер атауын оқи алмайды. Оператор қосылымдарды бұғаттаса, көмектесуі мүмкін; қосылу баяулауы мүмкін. Әдепкі бойынша өшірулі.</string>
+    <string name="settings_tls_fragment_subtitle">Кәдімгі TLS қолданатын серверлерде TLS қосылымының басын бөліктерге бөледі, сондықтан қарапайым DPI сервер атауын оқи алмайды. REALITY серверлеріне әсер етпейді. Қосылу баяулауы мүмкін. Әдепкі бойынша өшірулі.</string>
     <string name="settings_split_title">Трафикті бөлу</string>
     <string name="settings_split_subtitle">VPN-сіз жұмыс істейтін қолданбаларды таңдаңыз</string>
     <string name="settings_split_manage_title">Қолданбаларды таңдау</string>

@@ -17,7 +17,7 @@
     <string name="settings_killswitch_subtitle">隧道断开时拦截流量，防止泄露真实 IP</string>
     <string name="settings_killswitch_off_warning">⚠ 已关闭：隧道断开时，流量可能绕过 VPN 直接发出。</string>
     <string name="settings_tls_fragment_title">绕过 DPI（TLS 分片）</string>
-    <string name="settings_tls_fragment_subtitle">将与服务器的 TLS 连接开头拆分发送，使简单的 DPI 无法读取服务器名称。若运营商封锁连接，此功能可能有帮助；连接速度可能变慢。默认关闭。</string>
+    <string name="settings_tls_fragment_subtitle">对使用普通 TLS 的服务器拆分 TLS 连接开头，使简单的 DPI 无法读取服务器名称。不影响 REALITY 服务器。可能使连接建立变慢。默认关闭。</string>
     <string name="settings_split_title">分应用代理</string>
     <string name="settings_split_subtitle">选择不经过 VPN 的应用</string>
     <string name="settings_split_manage_title">选择应用</string>

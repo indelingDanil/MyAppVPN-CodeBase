@@ -181,6 +181,9 @@ class HomeViewModel @Inject constructor(
     /** Switch to Auto (live, under the running tunnel if connected). */
     fun setAuto() = controller.setAuto()
 
+    /** Auto found no working server on this network: search again now (not at the scheduled time). */
+    fun retryAuto() = controller.retryAuto()
+
     /** Pin a server → Manual (live hot-switch if connected). */
     fun pin(server: ServerProfile) = controller.pin(server)
 

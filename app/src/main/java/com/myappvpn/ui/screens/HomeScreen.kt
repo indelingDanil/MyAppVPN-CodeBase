@@ -61,7 +61,8 @@ fun HomeScreen(
     onNavigateToServers: () -> Unit,
     onNavigateToHotspotSetup: () -> Unit = {},
     onNavigateToOpenFlux: () -> Unit = {},
-    onNavigateToOffers: () -> Unit = {}
+    onNavigateToOffers: () -> Unit = {},
+    onNavigateToSubscriptions: () -> Unit = {}
 ) {
     val vpnState by viewModel.vpnState.collectAsStateWithLifecycle()
     val trafficStats by viewModel.trafficStats.collectAsStateWithLifecycle()
@@ -187,8 +188,13 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 // Status text
-                // App-path health refines CONNECTING/CONNECTED (only CHECKING / NO_INTERNET show).
+                // App-path health refines CONNECTING/CONNECTED (only CHECKING / NO_INTERNET /
+                // SEARCHING / EXHAUSTED show). SEARCHING's counters live in the mode card, so the
+                // status line doesn't re-animate on every checked server.
+                val searchBanner = AutoSearchUi.banner(vpnState, appPathHealth, switching)
                 val statusHealth = when {
+                    searchBanner == AutoSearchUi.Banner.SEARCHING -> AppPathHealth.SEARCHING(0, 0)
+                    searchBanner == AutoSearchUi.Banner.EXHAUSTED -> AppPathHealth.EXHAUSTED(0L)
                     vpnState == VpnState.CONNECTING && appPathHealth == AppPathHealth.CHECKING -> AppPathHealth.CHECKING
                     vpnState == VpnState.CONNECTED && (appPathHealth == AppPathHealth.CHECKING ||
                         appPathHealth == AppPathHealth.NO_INTERNET) -> appPathHealth
@@ -205,7 +211,10 @@ fun HomeScreen(
                 ) { (state, health) ->
                     Text(
                         text = stringResource(
-                            when (state) {
+                            when {
+                                health is AppPathHealth.SEARCHING -> R.string.home_status_connecting
+                                health is AppPathHealth.EXHAUSTED -> R.string.home_status_exhausted
+                                else -> when (state) {
                                 VpnState.CONNECTED -> when (health) {
                                     AppPathHealth.CHECKING -> R.string.home_status_connected_checking
                                     AppPathHealth.NO_INTERNET -> R.string.home_status_no_internet
@@ -217,10 +226,13 @@ fun HomeScreen(
                                 VpnState.BLOCKED -> R.string.home_status_blocked
                                 VpnState.ERROR -> R.string.home_status_error
                                 else -> R.string.home_status_disconnected
+                                }
                             }
                         ),
                         color = when (state) {
-                            VpnState.CONNECTED -> if (health == AppPathHealth.NO_INTERNET) AetherConnecting else AetherConnected
+                            VpnState.CONNECTED -> if (health == AppPathHealth.NO_INTERNET ||
+                                health is AppPathHealth.SEARCHING || health is AppPathHealth.EXHAUSTED
+                            ) AetherConnecting else AetherConnected
                             VpnState.CONNECTING -> AetherConnecting
                             VpnState.BLOCKED -> AetherConnecting
                             VpnState.ERROR -> AetherDisconnected
@@ -256,7 +268,9 @@ fun HomeScreen(
                         val pin = pinnedServer
                         if (pin != null) viewModel.pin(pin) else onNavigateToServers()
                     },
-                    onOpenServers = onNavigateToServers
+                    onOpenServers = onNavigateToServers,
+                    onRetryAuto = { viewModel.retryAuto() },
+                    onOpenSubscriptions = onNavigateToSubscriptions
                 )
 
                 // OpenFlux refusal (session was stopped): why + a way out.
@@ -440,7 +454,9 @@ private fun ModeCard(
     onDisableOpenFlux: () -> Unit,
     onSelectAuto: () -> Unit,
     onSelectManual: () -> Unit,
-    onOpenServers: () -> Unit
+    onOpenServers: () -> Unit,
+    onRetryAuto: () -> Unit,
+    onOpenSubscriptions: () -> Unit
 ) {
     GlassCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -473,7 +489,9 @@ private fun ModeCard(
                     appPathHealth = appPathHealth,
                     onSelectAuto = onSelectAuto,
                     onSelectManual = onSelectManual,
-                    onOpenServers = onOpenServers
+                    onOpenServers = onOpenServers,
+                    onRetryAuto = onRetryAuto,
+                    onOpenSubscriptions = onOpenSubscriptions
                 )
             }
         }
@@ -490,7 +508,9 @@ private fun ColumnScope.ModeCardContent(
     appPathHealth: AppPathHealth,
     onSelectAuto: () -> Unit,
     onSelectManual: () -> Unit,
-    onOpenServers: () -> Unit
+    onOpenServers: () -> Unit,
+    onRetryAuto: () -> Unit,
+    onOpenSubscriptions: () -> Unit
 ) {
     // ── Segmented control: capsule track + sliding indicator ──
     val indicatorColor = AetherPalette.accentSoft
@@ -655,9 +675,50 @@ private fun ColumnScope.ModeCardContent(
         }
     }
 
-    // ── Tunnel up, but the apps' path (DNS / TLS) fails: say so; manual → offer the way out,
-    //    Auto → the service is already moving to other servers ──
-    if (vpnState == VpnState.CONNECTED && appPathHealth == AppPathHealth.NO_INTERNET && !switching) {
+    val banner = AutoSearchUi.banner(vpnState, appPathHealth, switching)
+
+    // ── Auto is walking servers: say how far it got (honest progress, not "trying others") ──
+    if (banner == AutoSearchUi.Banner.SEARCHING && appPathHealth is AppPathHealth.SEARCHING) {
+        val (tried, total) = AutoSearchUi.progress(appPathHealth)
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                color = AetherCyan,
+                strokeWidth = 2.dp
+            )
+            Text(
+                text = stringResource(R.string.home_searching_progress, tried, total),
+                color = AetherTextSecondary,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+            )
+        }
+    }
+
+    // ── Auto found nothing on this network: when it retries, retry now, what else can help ──
+    if (banner == AutoSearchUi.Banner.EXHAUSTED && appPathHealth is AppPathHealth.EXHAUSTED) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        var now by remember { mutableStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(appPathHealth.nextRetryAtMs) {
+            while (true) {
+                now = System.currentTimeMillis()
+                delay(15_000L)
+            }
+        }
+        val clock = AutoSearchUi.retryClock(
+            atMs = appPathHealth.nextRetryAtMs,
+            nowMs = now,
+            is24h = android.text.format.DateFormat.is24HourFormat(context)
+        )
         Spacer(modifier = Modifier.height(4.dp))
         Row(
             modifier = Modifier
@@ -673,9 +734,62 @@ private fun ColumnScope.ModeCardContent(
                 modifier = Modifier.clearAndSetSemantics { }
             )
             Text(
-                text = stringResource(
-                    if (autoMode) R.string.home_no_internet_auto else R.string.home_no_internet_manual
-                ),
+                text = if (clock != null) stringResource(R.string.home_exhausted_retry_at, clock)
+                else stringResource(R.string.home_exhausted_retrying),
+                color = AetherConnecting,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(
+                onClick = onRetryAuto,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.home_retry_now),
+                    color = AetherCyan,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        Text(
+            text = stringResource(R.string.home_exhausted_hint),
+            color = AetherTextSecondary,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button, onClick = onOpenSubscriptions)
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+    }
+
+    // ── Tunnel up, but the apps' path (DNS / TLS) fails: say so; manual → offer the way out ──
+    if (banner == AutoSearchUi.Banner.NO_INTERNET) {
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "⚠",
+                color = AetherConnecting,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.clearAndSetSemantics { }
+            )
+            Text(
+                text = stringResource(R.string.home_no_internet_manual),
                 color = AetherConnecting,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
