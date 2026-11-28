@@ -4,6 +4,8 @@ import com.myappvpn.data.model.VlessConfig
 import com.myappvpn.data.model.ServerProfile
 import com.myappvpn.util.IpLiteral
 import com.myappvpn.util.XrayConfigBuilder
+import com.myappvpn.util.XrayJsonSanitizer
+import com.myappvpn.util.XrayParamValidators
 import java.security.MessageDigest
 
 object VlessUriParser {
@@ -33,7 +35,6 @@ object VlessUriParser {
     fun isSupportedLink(line: String): Boolean = line.startsWith("vless://") || hysteria2Prefix(line) != null
 
     private val HY2_CONGESTIONS = setOf("bbr", "reno", "brutal")   // force-brutal needs `up` → not supported
-    private val HEX64 = Regex("^[0-9a-f]{64}$")
 
     /**
      * Official Hysteria2 share link:
@@ -103,10 +104,8 @@ object VlessUriParser {
             }
         }
 
-        val pins = params["pinSHA256"].orEmpty().split(',')
-            .map { it.replace(":", "").trim().lowercase() }
-            .filter { HEX64.matches(it) }
-            .joinToString(",")
+        // `pcs` = the Xray share-link name of the same pin list (some generators use it for hy2 too).
+        val pins = XrayParamValidators.certPins(params["pinSHA256"] ?: params["pcs"])
 
         VlessConfig(
             uuid = "",
@@ -204,6 +203,17 @@ object VlessUriParser {
             headerType = params["headerType"] ?: "",
             xhttpMode = params["mode"] ?: "",
             xhttpExtra = params["extra"] ?: "",
+            // Raw values here; validated / normalised (or the server dropped) in sanitizeForXray.
+            encryption = params["encryption"] ?: "none",
+            pinnedPeerCertSha256 = params["pcs"] ?: "",
+            verifyPeerCertByName = params["vcn"] ?: "",
+            echConfigList = params["ech"] ?: "",
+            mldsa65Verify = params["pqv"] ?: "",
+            grpcAuthority = params["authority"] ?: "",
+            kcpMtu = params["mtu"]?.let { XrayParamValidators.kcpMtu(it) } ?: 0,
+            kcpTti = params["tti"]?.let { XrayParamValidators.kcpTti(it) } ?: 0,
+            kcpSeed = params["seed"] ?: "",
+            finalMask = params["fm"] ?: "",
         ).let { sanitizeForXray(it, rejectPlaintext) }
     }.getOrNull()
 
@@ -213,23 +223,76 @@ object VlessUriParser {
     private val SUPPORTED_TRANSPORTS = setOf("tcp", "raw", "ws", "grpc", "httpupgrade", "xhttp", "splithttp", "kcp")
     private val SUPPORTED_SECURITY = setOf("none", "tls", "reality")
     private val SUPPORTED_FLOWS = setOf("", "xtls-rprx-vision", "xtls-rprx-vision-udp443")
-    private val KNOWN_FINGERPRINTS = setOf(
-        "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq",
-        "random", "randomized", "randomizednoalpn",
-    )
+    // infra/conf StreamConfig.Build: "REALITY only supports RAW, XHTTP and gRPC for now."
+    private val REALITY_TRANSPORTS = setOf("tcp", "raw", "xhttp", "splithttp", "grpc")
 
+    /**
+     * Validates / normalises every value that reaches Xray JSON (null = drop the server). Rules,
+     * per Xray v26.11.9 infra/conf (one bad value there = the WHOLE config refused):
+     *  - transport / security / flow from the supported sets; REALITY only on raw / xhttp / gRPC,
+     *    with a 32-byte base64url `pbk` and a hex `sid` (≤ 16, even length); `spx` must start '/'.
+     *  - `encryption`: "none" or a valid `mlkem768x25519plus.…` (XrayParamValidators.vlessEncryption).
+     *  - TLS: `pcs` → pinnedPeerCertSha256, `vcn` → verifyPeerCertByName, `ech` → echConfigList
+     *    (invalid → just not set). `allowInsecure` / `insecure` are IGNORED: removed from Xray (it
+     *    refuses the config); a self-signed server only works when the link also carries `pcs`.
+     *  - REALITY: `pqv` → mldsa65Verify (invalid → not set).
+     *  - gRPC: `authority`; `mode=guna` (custom codec Xray doesn't implement) → dropped.
+     *  - mKCP: unknown `headerType` → dropped (packets undecodable); `mtu` / `tti` out of range → default.
+     *  - `fm`: whitelist-sanitized (XrayJsonSanitizer.finalMask); a server-paired mask we can't pass → dropped.
+     */
     private fun sanitizeForXray(c: VlessConfig, rejectPlaintext: Boolean = true): VlessConfig? {
         val transport = c.transport.lowercase()
         val security = c.security.lowercase().ifEmpty { "none" }
         if (transport !in SUPPORTED_TRANSPORTS) return null
         if (security !in SUPPORTED_SECURITY) return null
         if (c.flow !in SUPPORTED_FLOWS) return null
-        if (security == "reality" && c.publicKey.isBlank()) return null
+        val encryption = XrayParamValidators.vlessEncryption(c.encryption) ?: return null
         // Unknown fingerprint is not worth losing the server over — fall back to chrome.
-        val fp = c.fingerprint.lowercase().takeIf { it in KNOWN_FINGERPRINTS } ?: "chrome"
-        val out = c.copy(transport = transport, security = security, fingerprint = fp)
-        // Xray 26.11.9 refuses the WHOLE config for VLESS without TLS/REALITY (we always send
-        // encryption "none") to a public address — so such servers never enter the list / pool.
+        val fp = c.fingerprint.lowercase().takeIf { it in XrayParamValidators.KNOWN_FINGERPRINTS } ?: "chrome"
+        var out = c.copy(
+            transport = transport, security = security, fingerprint = fp, encryption = encryption,
+            pinnedPeerCertSha256 = "", verifyPeerCertByName = "", echConfigList = "", mldsa65Verify = "",
+            grpcAuthority = "", kcpSeed = "", finalMask = "",
+        )
+        when (security) {
+            "reality" -> {
+                if (transport !in REALITY_TRANSPORTS) return null
+                out = out.copy(
+                    publicKey = XrayParamValidators.realityPublicKey(c.publicKey) ?: return null,
+                    shortId = XrayParamValidators.realityShortId(c.shortId) ?: return null,
+                    spiderX = if (c.spiderX.isEmpty()) "" else XrayParamValidators.realitySpiderX(c.spiderX),
+                    mldsa65Verify = XrayParamValidators.mldsa65Verify(c.mldsa65Verify),
+                )
+            }
+            "tls" -> out = out.copy(
+                pinnedPeerCertSha256 = XrayParamValidators.certPins(c.pinnedPeerCertSha256),
+                verifyPeerCertByName = XrayParamValidators.peerNames(c.verifyPeerCertByName),
+                echConfigList = XrayParamValidators.echConfigList(c.echConfigList, c.sni),
+            )
+        }
+        when (transport) {
+            "grpc" -> {
+                XrayParamValidators.grpcMultiMode(c.xhttpMode) ?: return null
+                out = out.copy(grpcAuthority = XrayParamValidators.grpcAuthority(c.grpcAuthority))
+            }
+            "kcp" -> {
+                XrayParamValidators.kcpHeader(c.headerType) ?: return null
+                out = out.copy(kcpSeed = c.kcpSeed)
+            }
+        }
+        if (c.finalMask.isNotBlank()) {
+            val raw = XrayJsonSanitizer.parseJsonObject(c.finalMask)
+                // Some generators form-encode the JSON ('+' for spaces) — retry before giving up.
+                ?: XrayJsonSanitizer.parseJsonObject(c.finalMask.replace('+', ' '))
+            if (raw != null) {
+                when (val r = XrayJsonSanitizer.finalMask(raw, transport)) {
+                    is XrayJsonSanitizer.MaskResult.Unsupported -> return null
+                    is XrayJsonSanitizer.MaskResult.Ok -> out = out.copy(finalMask = r.finalmask?.toString().orEmpty())
+                }
+            }
+        }
+        // Xray 26.11.9 refuses the WHOLE config for VLESS without TLS/REALITY and without VLESS
+        // Encryption to a public address — so such servers never enter the list / pool.
         if (rejectPlaintext && XrayConfigBuilder.isRejectedPlaintextVless(out)) return null
         return out
     }

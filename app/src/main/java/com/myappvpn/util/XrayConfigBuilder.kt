@@ -598,7 +598,9 @@ object XrayConfigBuilder {
      * carrying the SNI) leaves in small pieces. No helper outbound / dialerProxy is needed, so it
      * works per balancer member and with ws / grpc / xhttp alike. direct / block / dns-out /
      * Hysteria2 / the OpenFlux socks chain are never touched; other finalmask entries (Hysteria2
-     * salamander / quicParams) are preserved.
+     * salamander / quicParams) are preserved. Fragment masks the server link brought itself (`fm`)
+     * are never removed; when one of them already splits the ClientHello ("tlshello") ours isn't
+     * added on top (the outbound still counts as fragmented).
      *
      * Idempotent in both directions: [enabled] = false removes our fragment masks — and the
      * legacy `tls-fragment` freedom outbound + dialerProxy of configs built by older versions —
@@ -617,9 +619,12 @@ object XrayConfigBuilder {
                 stripLegacyDialerProxy(stream)
                 stripFragmentMask(stream)
                 if (enabled && wantsTlsFragment(o, stream)) {
-                    val fm = stream.optJSONObject("finalmask") ?: JSONObject().also { stream.put("finalmask", it) }
-                    val tcp = fm.optJSONArray("tcp") ?: JSONArray().also { fm.put("tcp", it) }
-                    tcp.put(fragmentMask())
+                    // A server link's own `fm` may already split the ClientHello — don't stack ours on it.
+                    if (!hasHelloFragment(stream)) {
+                        val fm = stream.optJSONObject("finalmask") ?: JSONObject().also { stream.put("finalmask", it) }
+                        val tcp = fm.optJSONArray("tcp") ?: JSONArray().also { fm.put("tcp", it) }
+                        tcp.put(fragmentMask())
+                    }
                     routed++
                 }
             }
@@ -653,14 +658,35 @@ object XrayConfigBuilder {
         }
     }
 
-    /** Drops `fragment` entries from finalmask.tcp, then the emptied `tcp` array / `finalmask`. */
+    /** True if one of our own "Обход DPI" masks (exactly [fragmentMask]). */
+    private fun isOurFragmentMask(m: Any?): Boolean {
+        if (m !is JSONObject || !m.optString("type").equals(FRAGMENT_MASK_TYPE, ignoreCase = true)) return false
+        val s = m.optJSONObject("settings") ?: return false
+        return s.length() == 3 && s.optString("packets") == "tlshello" &&
+            s.optString("length") == TLS_FRAGMENT_LENGTH && s.optString("delay") == TLS_FRAGMENT_DELAY
+    }
+
+    /** finalmask.tcp already holds a fragment mask covering the TLS ClientHello (packets "tlshello"). */
+    private fun hasHelloFragment(stream: JSONObject): Boolean {
+        val tcp = stream.optJSONObject("finalmask")?.optJSONArray("tcp") ?: return false
+        return (0 until tcp.length()).any { j ->
+            val m = tcp.optJSONObject(j)
+            m != null && m.optString("type").equals(FRAGMENT_MASK_TYPE, ignoreCase = true) &&
+                m.optJSONObject("settings")?.optString("packets").equals("tlshello", ignoreCase = true)
+        }
+    }
+
+    /**
+     * Drops OUR fragment entries ([isOurFragmentMask]) from finalmask.tcp, then the emptied `tcp`
+     * array / `finalmask`. Fragment masks that came with the server link (`fm`) stay.
+     */
     private fun stripFragmentMask(stream: JSONObject) {
         val fm = stream.optJSONObject("finalmask") ?: return
         fm.optJSONArray("tcp")?.let { tcp ->
             val rest = JSONArray()
             for (j in 0 until tcp.length()) {
                 val m = tcp.opt(j)
-                if (m is JSONObject && m.optString("type").equals(FRAGMENT_MASK_TYPE, ignoreCase = true)) continue
+                if (isOurFragmentMask(m)) continue
                 rest.put(m)
             }
             if (rest.length() == 0) fm.remove("tcp") else fm.put("tcp", rest)
@@ -739,13 +765,16 @@ object XrayConfigBuilder {
     /**
      * Xray 26.11.9 (PR #6303, infra/conf/xray.go validateOutboundTransportSecurity) refuses the
      * WHOLE config if a VLESS outbound has no TLS/REALITY and `encryption` "none" while its address
-     * is public. We always send encryption "none", so a plaintext VLESS server is only usable on an
-     * address Xray treats as local. True = Xray would reject [config] → never build it.
+     * is public. So a VLESS server without TLS/REALITY is only usable with VLESS Encryption
+     * (`encryption=mlkem768x25519plus…`) or on an address Xray treats as local. True = Xray would
+     * reject [config] → never build it.
      * (Hysteria2 is always TLS.) The parser already drops such links; this is the last guard.
      */
     fun isRejectedPlaintextVless(config: VlessConfig): Boolean =
         !config.isHysteria2 &&
             config.security.lowercase() !in setOf("tls", "reality") &&
+            // VLESS Encryption (mlkem768x25519plus) is Xray's own sanctioned "no TLS" mode.
+            config.encryption.ifEmpty { "none" } == "none" &&
             !isLocalIpLiteral(config.address)
 
     /** User-facing reason for [isRejectedPlaintextVless] servers. */
@@ -791,7 +820,8 @@ object XrayConfigBuilder {
                         put("users", JSONArray().apply {
                             put(JSONObject().apply {
                                 put("id", config.uuid)
-                                put("encryption", "none")
+                                // "none" or a parser-validated mlkem768x25519plus.… (VLESS Encryption)
+                                put("encryption", config.encryption.ifEmpty { "none" })
                                 if (config.flow.isNotEmpty()) {
                                     put("flow", config.flow)
                                 }

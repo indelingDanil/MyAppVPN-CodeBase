@@ -69,5 +69,41 @@ class XrayConfigDumpTest {
         val of = XrayConfigBuilder.buildSocksChain(10808, 20808, "bridge-user", "bridge-pass")
         dump("12_openflux_fragment_pref_on_dns", prepare(of, fragment = true, withDns = true, openFlux = true))
         dump("13_blackhole", prepare(XrayConfigBuilder.buildBlackhole(10808), fragment = true, withDns = false))
+
+        // Share-link params (discussion #716): one single config each + all of them in one balancer.
+        val params = listOf(
+            "14_vless_encryption_plain" to x.VLESS_ENC_PLAIN,
+            "15_vless_encryption_reality_pqv" to x.VLESS_ENC_REALITY,
+            "16_tls_pcs_vcn_ech" to x.TLS_PCS_VCN_ECH,
+            "17_grpc_authority_multi" to x.GRPC_AUTHORITY_MULTI,
+            "18_kcp_seed_header" to x.KCP_SEED_HEADER,
+            "19_kcp_private_bare" to x.KCP_PRIVATE_PLAIN,
+            "20_ws_fm_fragments" to x.TLS_FM,
+            "21_xhttp_new_fields_download" to x.XHTTP_NEW_FIELDS,
+        )
+        for ((name, uri) in params) dump(name, prepare(XrayConfigBuilder.build(p(uri)), fragment = true, withDns = false))
+        val all = (pool + params.map { p(it.second) })
+        dump("22_balancer_all_params", prepare(XrayConfigBuilder.buildBalancer(all), fragment = false, withDns = false))
+        dump("23_balancer_all_params_fragment_dns", prepare(XrayConfigBuilder.buildBalancer(all), fragment = true, withDns = true))
+    }
+
+    /**
+     * Real-list check (skipped unless MYAPPVPN_SUB_FILE points to a subscription text file, e.g. the
+     * published vless.txt): prints how many links parse and dumps ONE balancer config built from all
+     * of them (with / without fragment) — `xray run -test` on it catches any single bad outbound.
+     */
+    @Test
+    fun dumpSubscriptionPool() {
+        val path = System.getenv("MYAPPVPN_SUB_FILE")?.takeIf { it.isNotBlank() } ?: return
+        val text = File(path).readText()
+        val links = text.lines().map { it.trim() }.filter { VlessUriParser.isSupportedLink(it) }
+        val parsed = VlessUriParser.parseSubscription(text)
+        val ids = parsed.map { VlessUriParser.stableId(it.second) }.toSet()
+        println("SUBPOOL links=${links.size} parsed=${parsed.size} uniqueIds=${ids.size}")
+        File(outDir, "subscription_rejected.txt").writeText(
+            (links.toSet() - parsed.map { it.second }.toSet()).joinToString("\n"))
+        val balancer = XrayConfigBuilder.buildBalancer(parsed.map { it.first })
+        dump("90_subscription_pool", prepare(balancer, fragment = false, withDns = false))
+        dump("91_subscription_pool_fragment_dns", prepare(balancer, fragment = true, withDns = true))
     }
 }
