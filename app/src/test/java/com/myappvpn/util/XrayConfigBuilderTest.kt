@@ -128,6 +128,98 @@ class XrayConfigBuilderTest {
         assertFalse(outbound(root, "proxy").has("streamSettings"))
     }
 
+    // ── OpenFlux: push notifications (FCM mtalk :5228-5230) → direct, not through the bridge ──
+
+    private fun rules(root: JSONObject) = root.getJSONObject("routing").getJSONArray("rules")
+        .let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+
+    private fun pushTags() = setOf(XrayConfigBuilder.RULE_TAG_OPENFLUX_PUSH_DOMAIN, XrayConfigBuilder.RULE_TAG_OPENFLUX_PUSH_PORT)
+
+    /** Could [r] catch a plain TCP connection to a public IP on :5228 (no domain sniffed)? */
+    private fun catchesPublicTcp5228(r: JSONObject): Boolean {
+        if (r.has("ip") || r.has("inboundTag") || r.has("domain") || r.has("sourceIP")) return false
+        val net = r.optString("network", "tcp,udp")
+        if (!net.split(",").contains("tcp")) return false
+        val port = r.opt("port") ?: return true
+        return port.toString().split(",").any { part ->
+            val b = part.trim().split("-").map { it.toInt() }
+            5228 >= b.first() && 5228 <= b.last()
+        }
+    }
+
+    private fun assertPushRulesFirstForTcp5228(root: JSONObject) {
+        val rs = rules(root)
+        val dIdx = rs.indexOfFirst { it.optString("ruleTag") == XrayConfigBuilder.RULE_TAG_OPENFLUX_PUSH_DOMAIN }
+        val pIdx = rs.indexOfFirst { it.optString("ruleTag") == XrayConfigBuilder.RULE_TAG_OPENFLUX_PUSH_PORT }
+        assertTrue(dIdx >= 0 && pIdx >= 0)
+        for (i in listOf(dIdx, pIdx)) {
+            assertEquals("direct", rs[i].getString("outboundTag"))
+            assertEquals("tcp", rs[i].getString("network"))
+        }
+        assertEquals("5228-5230", rs[pIdx].getString("port"))
+        val domains = rs[dIdx].getJSONArray("domain").let { a -> (0 until a.length()).map { a.getString(it) } }
+        assertEquals(XrayConfigBuilder.PUSH_DIRECT_DOMAINS, domains)
+        // Nothing before them (dns-internal, local-block, :53 hijack, geoip:private) can take
+        // public :5228 TCP — in particular not the owner/local-block rules or the UDP block.
+        val first = minOf(dIdx, pIdx)
+        rs.take(first).forEach { assertFalse(it.toString(), catchesPublicTcp5228(it)) }
+        val udpBlock = rs.indexOfFirst { it.optString("network") == "udp" && it.optString("outboundTag") == "block" }
+        assertTrue(udpBlock > maxOf(dIdx, pIdx))
+        // The direct outbound they point to exists (freedom).
+        assertEquals("freedom", outbound(root, "direct").getString("protocol"))
+    }
+
+    @Test
+    fun openFlux_pushRulesDirect_beforeCatchAll() {
+        assertPushRulesFirstForTcp5228(JSONObject(XrayConfigBuilder.buildSocksChain(10808, 20000, "u", "p")))
+    }
+
+    @Test
+    fun openFlux_pushRules_surviveLocalBlockHotspotAndDnsInject() {
+        val root = JSONObject(XrayConfigBuilder.buildSocksChain(10808, 20000, "u", "p"))
+        XrayConfigBuilder.applyTlsFragment(root, false)
+        XrayConfigBuilder.applyRuSitesDirect(root, false)
+        XrayConfigBuilder.applyLocalBlockRules(root, listOf("hotspot-http", "hotspot-socks"), "192.168.43.1", 24)
+        XrayConfigBuilder.applyLocalBlockRules(root)   // idempotent re-run (restart path)
+        val dns = com.myappvpn.data.model.EffectiveDns(emptyList(), emptyMap(), DnsConfigInjector.STRATEGY_IPV4)
+        val injected = JSONObject(DnsConfigInjector.inject(root.toString(), DnsConfigInjector.restrictToDoh443(dns)))
+        assertPushRulesFirstForTcp5228(injected)
+        // Exactly one copy each.
+        assertEquals(2, rules(injected).count { it.optString("ruleTag") in pushTags() })
+    }
+
+    @Test
+    fun pushRules_onlyInOpenFlux() {
+        val normal = listOf(
+            XrayConfigBuilder.build(cfg(REALITY_VISION)),
+            XrayConfigBuilder.buildBalancer(listOf(cfg(REALITY_VISION), cfg(TLS_WS))),
+            XrayConfigBuilder.buildBlackhole(10808),
+        )
+        for (json in normal) {
+            val root = JSONObject(json)
+            XrayConfigBuilder.applyLocalBlockRules(root)
+            XrayConfigBuilder.applyRuSitesDirect(root, true)
+            assertTrue(rules(root).none { it.optString("ruleTag") in pushTags() })
+            assertFalse(root.toString().contains("mtalk"))
+            assertFalse(root.toString().contains("5228"))
+        }
+        // Kill-switch config stays a single "everything → block" rule.
+        val bh = rules(JSONObject(XrayConfigBuilder.buildBlackhole(10808)))
+        assertEquals(1, bh.size)
+        assertEquals("block", bh[0].getString("outboundTag"))
+    }
+
+    @Test
+    fun pushDomains_matchFcmHostsOnly() {
+        val regex = Regex(XrayConfigBuilder.PUSH_DIRECT_DOMAINS.first { it.startsWith("regexp:") }.removePrefix("regexp:"))
+        for (n in 1..8) assertTrue(regex.containsMatchIn("alt$n-mtalk.google.com"))
+        assertFalse(regex.containsMatchIn("mtalk.google.com"))
+        assertFalse(regex.containsMatchIn("alt1-mtalk.google.com.evil.net"))
+        assertFalse(regex.containsMatchIn("xalt1-mtalk.google.com"))
+        assertTrue("domain:mtalk.google.com" in XrayConfigBuilder.PUSH_DIRECT_DOMAINS)
+        assertTrue("domain:mtalk4.google.com" in XrayConfigBuilder.PUSH_DIRECT_DOMAINS)
+    }
+
     // ── VLESS without TLS/REALITY to a public address (Xray #6303) ──
 
     @Test

@@ -108,6 +108,19 @@ class XrayConfigDumpTest {
         XrayConfigBuilder.applyRuSitesDirect(hsRu, true)
         dump("20_single_hotspot_ru_sites_default_dns", DnsConfigInjector.inject(hsRu.toString(), defaultDns))
 
+        // OpenFlux + hotspot + default DNS: push (FCM mtalk / :5228-5230) → direct rules must
+        // load next to the hotspot blocks and the dns-internal rule.
+        val ofHs = JSONObject(of)
+        ofHs.getJSONArray("inbounds").put(JSONObject()
+            .put("tag", "hotspot-socks").put("port", 11080).put("listen", "192.168.43.1").put("protocol", "socks")
+            .put("sniffing", XrayConfigBuilder.sniffing())
+            .put("settings", JSONObject().put("auth", "password").put("udp", true).put("ip", "192.168.43.1")
+                .put("accounts", org.json.JSONArray().put(JSONObject().put("user", "u").put("pass", "p")))))
+        XrayConfigBuilder.applyLocalBlockRules(ofHs, listOf("hotspot-socks"), "192.168.43.1", 24)
+        val ofHsJson = DnsConfigInjector.inject(ofHs.toString(), DnsConfigInjector.restrictToDoh443(defaultDns))
+        assertTrue(ofHsJson.contains(XrayConfigBuilder.RULE_TAG_OPENFLUX_PUSH_PORT))
+        dump("21_openflux_push_direct_hotspot_dns", ofHsJson)
+
         // Share-link params (discussion #716): one single config each + all of them in one balancer.
         val params = listOf(
             "24_vless_encryption_plain" to x.VLESS_ENC_PLAIN,
