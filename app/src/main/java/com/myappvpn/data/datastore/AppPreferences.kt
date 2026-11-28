@@ -29,6 +29,8 @@ class AppPreferences @Inject constructor(
         val KEY_SPLIT_TUNNEL_MODE = stringPreferencesKey("split_tunnel_mode")
         const val SPLIT_MODE_EXCLUDE = "EXCLUDE"
         const val SPLIT_MODE_INCLUDE = "INCLUDE"
+        // "Российские приложения без VPN": RU apps (util.RussianApps) bypass the tunnel.
+        val KEY_RU_BYPASS = booleanPreferencesKey("ru_bypass_enabled")
         // LEGACY — superseded by KEY_DNS_SERVERS (Stage 3b); never read for the tunnel.
         val KEY_DNS_PRIMARY = stringPreferencesKey("dns_primary")
         val KEY_DNS_SECONDARY = stringPreferencesKey("dns_secondary")
@@ -210,6 +212,19 @@ class AppPreferences @Inject constructor(
     suspend fun setSplitTunnelMode(mode: String) {
         val normalized = if (mode == SPLIT_MODE_INCLUDE) SPLIT_MODE_INCLUDE else SPLIT_MODE_EXCLUDE
         dataStore.edit { it[KEY_SPLIT_TUNNEL_MODE] = normalized }
+    }
+
+    /**
+     * "Российские приложения без VPN" (default OFF). Applied on top of the user's own split
+     * settings (util.SplitTunnelPolicy) without modifying them. Single source of truth for this
+     * toggle — also meant for routing Russian sites direct in the Xray config.
+     */
+    val ruBypassEnabled: Flow<Boolean> = dataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { it[KEY_RU_BYPASS] ?: false }
+
+    suspend fun setRuBypassEnabled(value: Boolean) {
+        dataStore.edit { it[KEY_RU_BYPASS] = value }
     }
 
     suspend fun setDnsPrimary(dns: String) {

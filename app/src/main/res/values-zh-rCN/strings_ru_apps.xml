@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ru_bypass_title">俄罗斯应用不走 VPN</string>
+    <string name="ru_bypass_subtitle">银行、Gosuslugi、Yandex、电商平台和俄罗斯网站直连</string>
+    <string name="ru_bypass_include_hint">在“仅所选应用走 VPN”模式下，它们只会从列表中移除</string>
+    <string name="ru_bypass_found_title">已找到的应用</string>
+    <plurals name="ru_bypass_found_count">
+        <item quantity="other">找到 %d 个应用</item>
+    </plurals>
+    <string name="ru_bypass_none_found">未找到俄罗斯应用</string>
+    <string name="ru_bypass_dialog_title">不走 VPN</string>
+    <string name="ru_bypass_dialog_close">关闭</string>
+</resources>

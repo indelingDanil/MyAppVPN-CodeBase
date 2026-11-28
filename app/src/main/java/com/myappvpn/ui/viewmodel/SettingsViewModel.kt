@@ -3,6 +3,7 @@ package com.myappvpn.ui.viewmodel
 import android.app.Activity
 import android.content.Context
 import com.myappvpn.util.AppLocale
+import com.myappvpn.util.RussianApps
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.myappvpn.data.datastore.AppPreferences
@@ -199,5 +200,35 @@ class SettingsViewModel @Inject constructor(
 
     fun setSplitTunnelEnabled(value: Boolean) = viewModelScope.launch {
         preferences.setSplitTunnelEnabled(value)
+    }
+
+    // ── "Российские приложения без VPN" ────────────────────────────────────
+
+    val ruBypassEnabled: StateFlow<Boolean?> = preferences.ruBypassEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    fun setRuBypassEnabled(value: Boolean) = viewModelScope.launch {
+        preferences.setRuBypassEnabled(value)
+    }
+
+    /** Installed apps recognised as Russian (sorted by name); null = not scanned yet. */
+    private val _ruApps = MutableStateFlow<List<AppInfo>?>(null)
+    val ruApps: StateFlow<List<AppInfo>?> = _ruApps.asStateFlow()
+
+    /** Same detection the VPN service uses when building the tunnel. */
+    fun refreshRuApps() = viewModelScope.launch {
+        _ruApps.value = withContext(Dispatchers.Default) {
+            val pm = context.packageManager
+            RussianApps.findInstalled(pm, context.packageName)
+                .map { pkg ->
+                    val label = try {
+                        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                    } catch (e: Exception) {
+                        pkg
+                    }
+                    AppInfo(packageName = pkg, appName = label, isExcluded = true)
+                }
+                .sortedBy { it.appName.lowercase() }
+        }
     }
 }

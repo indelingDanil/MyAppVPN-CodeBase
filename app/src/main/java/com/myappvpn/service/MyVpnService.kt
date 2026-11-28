@@ -29,6 +29,8 @@ import com.myappvpn.data.repository.ConfigRepository
 import com.myappvpn.domain.usecase.ConnectVpnUseCase
 import com.myappvpn.ui.MainActivity
 import com.myappvpn.util.HotspotHelper
+import com.myappvpn.util.RussianApps
+import com.myappvpn.util.SplitTunnelPolicy
 import com.myappvpn.util.XrayConfigBuilder
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.*
@@ -1156,10 +1158,21 @@ class MyVpnService : VpnService() {
      * the handover when establish() is called again from the same VpnService instance.
      */
     private suspend fun buildTun(): ParcelFileDescriptor? {
-        val splitEnabled = preferences.splitTunnelEnabled.first()
-        val splitMode = preferences.splitTunnelMode.first()
+        // User's split settings + "Российские приложения без VPN" (stored settings untouched).
+        val ruBypass = preferences.ruBypassEnabled.first()
+        val effectiveSplit = SplitTunnelPolicy.resolve(
+            splitEnabled = preferences.splitTunnelEnabled.first(),
+            mode = preferences.splitTunnelMode.first(),
+            userApps = preferences.excludedApps.first(),
+            ruBypassEnabled = ruBypass,
+            installedRuApps = if (ruBypass) {
+                withContext(Dispatchers.IO) { RussianApps.findInstalled(packageManager, packageName) }
+            } else emptySet()
+        )
+        val splitEnabled = effectiveSplit.enabled
+        val splitMode = effectiveSplit.mode
         // "Selected apps": bypass VPN in EXCLUDE mode, the only apps via VPN in INCLUDE mode.
-        val selectedApps = preferences.excludedApps.first()
+        val selectedApps = effectiveSplit.apps
 
         fun newBaseBuilder(): Builder = Builder()
             .setSession("MyAppVPN")
@@ -1335,7 +1348,8 @@ class MyVpnService : VpnService() {
                 preferences.splitTunnelEnabled,
                 preferences.splitTunnelMode,
                 preferences.excludedApps,
-            ) { enabled, mode, apps -> Triple(enabled, mode, apps) }
+                preferences.ruBypassEnabled,
+            ) { enabled, mode, apps, ruBypass -> listOf(enabled, mode, apps, ruBypass) }
                 // Each pref flow re-emits on ANY DataStore write — ignore unrelated keys.
                 .distinctUntilChanged()
                 .drop(1) // skip the initial emission (already applied at connect)

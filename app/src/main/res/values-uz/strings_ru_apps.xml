@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ru_bypass_title">Rus ilovalari VPN\'siz</string>
+    <string name="ru_bypass_subtitle">Banklar, Gosuslugi, Yandex, marketpleyslar va rus saytlari VPN\'siz ishlaydi</string>
+    <string name="ru_bypass_include_hint">«Faqat tanlanganlar VPN orqali» rejimida ular shunchaki ro‘yxatdan olib tashlanadi</string>
+    <string name="ru_bypass_found_title">Topilgan ilovalar</string>
+    <plurals name="ru_bypass_found_count">
+        <item quantity="one">%d ta ilova topildi</item>
+        <item quantity="other">%d ta ilova topildi</item>
+    </plurals>
+    <string name="ru_bypass_none_found">Rus ilovalari topilmadi</string>
+    <string name="ru_bypass_dialog_title">VPN\'siz ishlaydi</string>
+    <string name="ru_bypass_dialog_close">Yopish</string>
+</resources>

@@ -17,7 +17,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import com.myappvpn.data.datastore.AppPreferences
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,6 +56,16 @@ fun SettingsScreen(
     val autoConnect by viewModel.autoConnect.collectAsStateWithLifecycle()
     val hotspotSharing by viewModel.hotspotSharing.collectAsStateWithLifecycle()
     val splitTunnelEnabled by viewModel.splitTunnelEnabled.collectAsStateWithLifecycle()
+    val splitMode by viewModel.splitTunnelMode.collectAsStateWithLifecycle()
+    val ruBypassEnabled by viewModel.ruBypassEnabled.collectAsStateWithLifecycle()
+    val ruApps by viewModel.ruApps.collectAsStateWithLifecycle()
+    var showRuAppsDialog by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(ruBypassEnabled) {
+        if (ruBypassEnabled == true) viewModel.refreshRuApps()
+    }
+    if (showRuAppsDialog) {
+        RuAppsDialog(apps = ruApps, onDismiss = { showRuAppsDialog = false })
+    }
     val killSwitchEnabled by viewModel.killSwitchEnabled.collectAsStateWithLifecycle()
     val tlsFragmentEnabled by viewModel.tlsFragmentEnabled.collectAsStateWithLifecycle()
     val vpnState by viewModel.vpnState.collectAsStateWithLifecycle()
@@ -145,6 +157,40 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_split_manage_title),
                     subtitle = stringResource(R.string.settings_split_manage_subtitle),
                     onClick = onNavigateToSplitTunnel
+                )
+            }
+            SettingsDivider()
+            SettingsSwitchItem(
+                icon = Icons.Default.AccountBalance,
+                title = stringResource(R.string.ru_bypass_title),
+                subtitle = if (ruBypassEnabled == true && splitTunnelEnabled == true &&
+                    splitMode == AppPreferences.SPLIT_MODE_INCLUDE
+                ) {
+                    stringResource(R.string.ru_bypass_subtitle) + "\n" +
+                        stringResource(R.string.ru_bypass_include_hint)
+                } else {
+                    stringResource(R.string.ru_bypass_subtitle)
+                },
+                checked = ruBypassEnabled,
+                onCheckedChange = { viewModel.setRuBypassEnabled(it) }
+            )
+            if (ruBypassEnabled == true) {
+                SettingsDivider()
+                SettingsNavigateItem(
+                    icon = Icons.Default.Checklist,
+                    title = stringResource(R.string.ru_bypass_found_title),
+                    subtitle = when (val found = ruApps) {
+                        null -> ""
+                        else -> if (found.isEmpty()) {
+                            stringResource(R.string.ru_bypass_none_found)
+                        } else {
+                            pluralStringResource(R.plurals.ru_bypass_found_count, found.size, found.size)
+                        }
+                    },
+                    onClick = {
+                        viewModel.refreshRuApps()
+                        showRuAppsDialog = true
+                    }
                 )
             }
             SettingsDivider()
