@@ -43,6 +43,8 @@ class AppPathProbe(
         const val TUN_DNS = "172.19.0.2"
         /** Both are stable, small, and reachable from RU and non-RU exits. */
         val DEFAULT_DOMAINS = listOf("ya.ru", "www.google.com")
+        /** "Russian sites direct" on: neither name may match the RU → direct routing rules. */
+        val NON_RU_DOMAINS = listOf("www.google.com", "www.cloudflare.com")
         const val DEFAULT_DNS_BUDGET_MS = 4_000
         const val DEFAULT_TCP_BUDGET_MS = 3_500
         private const val CONTROL_TIMEOUT_MS = 1_500

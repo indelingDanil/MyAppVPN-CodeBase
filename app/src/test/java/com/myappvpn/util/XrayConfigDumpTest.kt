@@ -30,9 +30,12 @@ class XrayConfigDumpTest {
         queryStrategy = DnsConfigInjector.STRATEGY_IP,
     )
 
-    private fun prepare(json: String, fragment: Boolean, withDns: Boolean, openFlux: Boolean = false): String {
+    private fun prepare(
+        json: String, fragment: Boolean, withDns: Boolean, openFlux: Boolean = false, ruSites: Boolean = false,
+    ): String {
         val root = JSONObject(json)
         XrayConfigBuilder.applyTlsFragment(root, fragment && !openFlux)
+        XrayConfigBuilder.applyRuSitesDirect(root, ruSites && !openFlux)
         XrayConfigBuilder.applyLocalBlockRules(root)
         val rendered = root.toString(2)
         if (!withDns) return rendered
@@ -95,6 +98,14 @@ class XrayConfigDumpTest {
                 .put("accounts", org.json.JSONArray().put(JSONObject().put("user", "u").put("pass", "p")))))
         XrayConfigBuilder.applyLocalBlockRules(hs, listOf("hotspot-http", "hotspot-socks"), "192.168.43.1", 24)
         dump("17_single_hotspot_default_dns", DnsConfigInjector.inject(hs.toString(), defaultDns))
+
+        // "Российские приложения без VPN" on: Russian sites / geoip:ru → direct (geosite tags must
+        // exist in the bundled geosite.dat, or Xray refuses the config).
+        dump("18_single_ru_sites_dns", prepare(XrayConfigBuilder.build(p(x.REALITY_VISION)), fragment = false, withDns = true, ruSites = true))
+        dump("19_balancer_ru_sites_fragment_dns", prepare(balancer, fragment = true, withDns = true, ruSites = true))
+        val hsRu = JSONObject(hs.toString())
+        XrayConfigBuilder.applyRuSitesDirect(hsRu, true)
+        dump("20_single_hotspot_ru_sites_default_dns", DnsConfigInjector.inject(hsRu.toString(), defaultDns))
 
         // Share-link params (discussion #716): one single config each + all of them in one balancer.
         val params = listOf(

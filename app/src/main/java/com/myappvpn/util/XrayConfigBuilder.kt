@@ -577,6 +577,128 @@ object XrayConfigBuilder {
         }
     }
 
+    // ── "Российские приложения без VPN": Russian SITES go direct too ──────────────────────────
+
+    const val RULE_TAG_RU_BLOCKED_PROXY = "ru-blocked-proxy"
+    const val RULE_TAG_RU_DIRECT_DOMAIN = "ru-direct-domain"
+    const val RULE_TAG_RU_DIRECT_IP = "ru-direct-ip"
+
+    /**
+     * Russian-audience sites that are BLOCKED inside Russia — always through the proxy, even
+     * though many sit on .ru (caught by category-ru below). The bundled geosite.dat is v2fly
+     * domain-list-community (Xray release): it has no "ru-blocked" list, but category-media-ru is
+     * exactly the independent / foreign-agent media (meduza, tvrain.ru, theins.ru,
+     * novayagazeta.ru, svoboda…), and rutracker is the best-known blocked RU-audience tracker.
+     * Only tags present in both v2fly and runetfreedom dats (a missing tag = Xray won't start).
+     */
+    val RU_PROXY_SITES = listOf("geosite:category-media-ru", "geosite:rutracker")
+
+    /**
+     * Russian services → direct. category-ru = the .ru/.su/.рф/.moscow/.tatar TLDs plus the big
+     * services on foreign TLDs (Yandex, VK, X5, Dodo, T-Bank CDN, Ozon/WB CDNs…); the others add
+     * what it misses (mail.ru group's dzen/ok/mycdn.me, Avito, Okko/Wink/Rutube CDNs, Lenta /
+     * Fix Price) or name it explicitly (gov sites).
+     */
+    val RU_DIRECT_SITES = listOf(
+        "geosite:category-ru",
+        "geosite:category-gov-ru",
+        "geosite:yandex",
+        "geosite:vk",
+        "geosite:mailru-group",
+        "geosite:category-ecommerce-ru",
+        "geosite:category-retail-ru",
+        "geosite:category-entertainment-ru",
+        "geosite:avito",
+    )
+
+    /**
+     * Russian IPs → direct. With sniffing (routeOnly:false) every TLS/HTTP/QUIC connection is
+     * routed by its DOMAIN, so this mostly catches connections without a sniffable name (raw-IP
+     * UDP, call media, apps pinning IPs). With domainStrategy IPIfNonMatch it also catches a
+     * domain that matched no rule but resolves (via our in-tunnel DoH) to a Russian IP — in
+     * single-server configs only: there the balancer catch-all never exists to match first.
+     */
+    val RU_DIRECT_IPS = listOf("geoip:ru")
+
+    /**
+     * Idempotently adds (or, with [enabled] = false, removes) the "Russian sites → direct" rules:
+     *  1. [RU_PROXY_SITES] → the proxy (balancer if the config has one, else the first server
+     *     outbound) — must win over the broad .ru match below;
+     *  2. [RU_DIRECT_SITES] → direct;
+     *  3. [RU_DIRECT_IPS] → direct.
+     * Inserted right AFTER the infrastructure rules (api, dns-internal, local/hotspot blocks, :53
+     * hijack, geoip:private → direct) — i.e. before the balancer catch-all, or appended in
+     * single-server configs whose default outbound is the proxy. Direct = freedom in the Xray
+     * process, which is outside the TUN (our package is never routed into it), so no loop.
+     * Not for OpenFlux / blackhole configs — the caller decides.
+     */
+    fun applyRuSitesDirect(root: JSONObject, enabled: Boolean) {
+        val ourTags = setOf(RULE_TAG_RU_BLOCKED_PROXY, RULE_TAG_RU_DIRECT_DOMAIN, RULE_TAG_RU_DIRECT_IP)
+        val routing = root.optJSONObject("routing")
+            ?: if (enabled) JSONObject().also { root.put("routing", it) } else return
+        val old = routing.optJSONArray("rules") ?: JSONArray()
+        val kept = ArrayList<Any>()
+        for (i in 0 until old.length()) {
+            val r = old.opt(i)
+            if (r is JSONObject && r.optString("ruleTag") in ourTags) continue
+            kept.add(r)
+        }
+        if (enabled) {
+            val outs = root.optJSONArray("outbounds") ?: JSONArray().also { root.put("outbounds", it) }
+            val outTags = (0 until outs.length()).mapNotNull { outs.optJSONObject(it)?.optString("tag") }
+            if ("direct" !in outTags) {
+                outs.put(JSONObject().apply {
+                    put("tag", "direct")
+                    put("protocol", "freedom")
+                    put("settings", JSONObject())
+                })
+            }
+            val balancerTag = routing.optJSONArray("balancers")?.let { arr ->
+                (0 until arr.length()).firstNotNullOfOrNull { i ->
+                    arr.optJSONObject(i)?.optString("tag")?.takeIf { it.isNotEmpty() }
+                }
+            }
+            val proxyTag = (0 until outs.length()).firstNotNullOfOrNull { i ->
+                outs.optJSONObject(i)?.takeIf { it.optString("protocol") !in NON_PROXY_PROTOCOLS }
+                    ?.optString("tag")?.takeIf { it.isNotEmpty() }
+            } ?: "proxy"
+            var insertAt = 0
+            kept.forEachIndexed { idx, r -> if (r is JSONObject && isInfrastructureRule(r)) insertAt = idx + 1 }
+            val ours = listOf(
+                JSONObject().apply {
+                    put("type", "field")
+                    put("ruleTag", RULE_TAG_RU_BLOCKED_PROXY)
+                    put("domain", JSONArray().apply { RU_PROXY_SITES.forEach { put(it) } })
+                    if (balancerTag != null) put("balancerTag", balancerTag) else put("outboundTag", proxyTag)
+                },
+                JSONObject().apply {
+                    put("type", "field")
+                    put("ruleTag", RULE_TAG_RU_DIRECT_DOMAIN)
+                    put("domain", JSONArray().apply { RU_DIRECT_SITES.forEach { put(it) } })
+                    put("outboundTag", "direct")
+                },
+                JSONObject().apply {
+                    put("type", "field")
+                    put("ruleTag", RULE_TAG_RU_DIRECT_IP)
+                    put("ip", JSONArray().apply { RU_DIRECT_IPS.forEach { put(it) } })
+                    put("outboundTag", "direct")
+                },
+            )
+            kept.addAll(insertAt, ours)
+        }
+        routing.put("rules", JSONArray().apply { kept.forEach { put(it) } })
+    }
+
+    private val NON_PROXY_PROTOCOLS = setOf("freedom", "blackhole", "dns", "loopback")
+    private val INFRA_OUTBOUND_TAGS = setOf("api", "dns-out", "direct", "block")
+
+    /** api / :53 hijack / private→direct / block rules, and the resolver's own (dns-internal) rule. */
+    private fun isInfrastructureRule(r: JSONObject): Boolean {
+        if (r.optString("outboundTag") in INFRA_OUTBOUND_TAGS) return true
+        val tags = r.optJSONArray("inboundTag") ?: return r.optString("inboundTag") == DnsConfigInjector.DNS_TAG
+        return (0 until tags.length()).any { tags.optString(it) == DnsConfigInjector.DNS_TAG }
+    }
+
     /**
      * CIDR list covering all of IPv4 EXCEPT the subnet [ip]/[prefix] (prefix outside 8..30 → 24).
      * [prefix] CIDRs: for every bit position i < prefix, the block that shares the first i bits
