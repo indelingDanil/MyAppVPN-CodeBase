@@ -11,7 +11,7 @@ private const val SQL_CHUNK = 900
 @Dao
 abstract class ServerDao {
 
-    @Query("SELECT * FROM servers ORDER BY CASE WHEN latencyMs = -1 THEN 99999 WHEN latencyMs = 0 THEN 88888 ELSE latencyMs END ASC")
+    @Query("SELECT * FROM servers ORDER BY CASE WHEN latencyMs = -1 THEN 88888 WHEN latencyMs = 0 THEN 99999 ELSE latencyMs END ASC")
     abstract fun getAllServers(): Flow<List<ServerProfile>>
 
     /** One-shot snapshot (used inside transactions). */
@@ -41,7 +41,7 @@ abstract class ServerDao {
     @Query(
         "UPDATE servers SET name = :name, flag = :flag, country = :country, address = :address, " +
             "port = :port, vlessUri = :vlessUri, transport = :transport, security = :security, protocol = :protocol, " +
-            "lastUpdated = :lastUpdated WHERE id = :id"
+            "lastUpdated = :lastUpdated, subRank = :subRank WHERE id = :id"
     )
     abstract suspend fun updateStaticColumns(
         id: String,
@@ -55,6 +55,7 @@ abstract class ServerDao {
         security: String,
         protocol: String,
         lastUpdated: Long,
+        subRank: Int,
     )
 
     @Query("DELETE FROM servers WHERE id IN (:ids)")
@@ -87,7 +88,7 @@ abstract class ServerDao {
                     id = f.id, name = f.name, flag = f.flag, country = f.country,
                     address = f.address, port = f.port, vlessUri = f.vlessUri,
                     transport = f.transport, security = f.security, protocol = f.protocol,
-                    lastUpdated = f.lastUpdated,
+                    lastUpdated = f.lastUpdated, subRank = f.subRank,
                 )
             } else {
                 val legacy = legacyByIdentity[f.id]

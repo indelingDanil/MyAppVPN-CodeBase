@@ -41,12 +41,15 @@ class ConfigRepository @Inject constructor(
     private val fetcher: SubscriptionFetcher,
     private val serverDao: ServerDao,
     private val preferences: AppPreferences,
-    private val subscriptionRepository: SubscriptionRepository
+    private val subscriptionRepository: SubscriptionRepository,
+    private val healthLedger: ServerHealthLedger,
 ) {
     companion object {
         private val BLOCKED_COUNTRIES = setOf("Ukraine")
-        /** Max Hysteria2 servers guaranteed a slot in the Auto pool (see [getBalancerPool]). */
-        private const val HY2_POOL_RESERVE = 10
+        /** Ledger successes younger than this put a server at the front of the Auto pool. */
+        private const val RECENT_SUCCESS_WINDOW_MS = 24 * 60 * 60_000L
+        /** Per-process seed for the pool's exploration sampling (stable within a session). */
+        private val sessionSeed: Long = kotlin.random.Random.nextLong()
         /** Always-current mirror host; preferred over CDN mirrors that may serve stale copies. */
         private const val FRESH_HOST = "raw.githubusercontent.com"
         private const val FRESH_GRACE_MS = 5_000L
@@ -70,6 +73,25 @@ class ConfigRepository @Inject constructor(
                 ?: pool.indices.filter { !pool[it].isHysteria2 }.minByOrNull { pool[it].score() }
                 ?: 0
             return XrayConfigBuilder.BalancerHints(fallbackIndex = fallback, verifiedIndices = verified)
+        }
+
+        /**
+         * Merge per-source server lists into one de-duplicated list with [ServerProfile.subRank]
+         * = position: built-in sources first (in source order, each in its file order), then
+         * user-added subscriptions (in their order). A server listed by several sources keeps its
+         * first (best) position. Null entries (failed sources) are skipped.
+         */
+        fun rankBySubscription(perSource: List<List<ServerProfile>?>, isCustom: (Int) -> Boolean): List<ServerProfile> {
+            val builtin = perSource.indices.filter { !isCustom(it) }
+            val custom = perSource.indices.filter { isCustom(it) }
+            val seen = HashSet<String>()
+            val out = ArrayList<ServerProfile>()
+            for (i in builtin + custom) {
+                for (p in perSource[i] ?: continue) {
+                    if (seen.add(p.id)) out += p.copy(subRank = out.size)
+                }
+            }
+            return out
         }
     }
 
@@ -138,10 +160,11 @@ class ConfigRepository @Inject constructor(
                 keep = { it.country !in BLOCKED_COUNTRIES },
             )
             if (counts.isNotEmpty()) _subscriptionStatus.value = _subscriptionStatus.value + counts
-            val newProfiles = perText.filterNotNull().flatten()
+            // De-duplicate by ID (same server may appear in multiple sources/mirrors) and persist
+            // the subscription order as subRank (the bot ranks its list best-first). Index ==
+            // targets index; the zieng2 fallback text (appended after) counts as built-in.
+            rankBySubscription(perText, isCustom = { i -> targets.getOrNull(i) is FetchTarget.Custom })
                 .filter { it.country !in BLOCKED_COUNTRIES }
-            // De-duplicate by ID (same server may appear in multiple sources/mirrors)
-            newProfiles.distinctBy { it.id }
         }
         if (deduplicated.isNotEmpty()) {
             // One transaction: existing rows get ONLY their static columns updated (learned
@@ -248,29 +271,51 @@ class ConfigRepository @Inject constructor(
             .filter { it.country !in BLOCKED_COUNTRIES && it.country !in excluded }
 
     /**
-     * Auto-balancer pool: the top [limit] of [getServersExcludingCountries] (latency order), but
-     * with up to [HY2_POOL_RESERVE] Hysteria2 servers guaranteed a slot. Hysteria2 is never TCP-
-     * pinged (QUIC/UDP), so it has no latency and would always sort behind every pinged VLESS
-     * server and never reach the pool; the in-core observatory probes it for real once it's in.
-     * Recently verified ones go first, the rest are appended (dead ones cost only probe traffic).
-     * Servers whose outbound Xray refused / panicked on ([BrokenServerRegistry]) are left out —
-     * unless that would leave nothing.
+     * Auto-balancer pool for network [net] — see [BalancerPoolPolicy] for the exact order, caps,
+     * exploration and relaxation. Inputs: country-filtered servers minus [BrokenServerRegistry]
+     * (unless that leaves nothing), the per-network [ServerHealthLedger] (recent successes first,
+     * cooling-down ones skipped, failed-before ones demoted) and [tried] (ids already used this
+     * session → skipped, so a rebuild walks on to the next slice). The global
+     * `consecutiveFailures` / `markFailed` marks are NOT used here (they are network-agnostic and
+     * only feed the UI). Exploration sampling is seeded per process ([sessionSeed]).
      */
-    suspend fun getBalancerPool(excluded: Set<String>, limit: Int): List<ServerProfile> {
-        val all = getServersExcludingCountries(excluded).let { list ->
+    suspend fun getBalancerPool(
+        excludedCountries: Set<String>,
+        limit: Int,
+        net: NetworkKey,
+        tried: Set<String> = emptySet(),
+    ): List<ServerProfile> {
+        val all = getServersExcludingCountries(excludedCountries).let { list ->
             if (BrokenServerRegistry.size == 0) list
             else list.filterNot { BrokenServerRegistry.isBroken(it.id, it.vlessUri) }.ifEmpty { list }
         }
-        val hy2 = all.filter { it.isHysteria2 && it.consecutiveFailures < 3 }
-            .sortedBy { it.score() }
-            .take(HY2_POOL_RESERVE)
-        if (hy2.isEmpty()) return all.take(limit)
-        val hy2Ids = hy2.mapTo(HashSet()) { it.id }
-        val recent = System.currentTimeMillis() - 60 * 60_000L
-        val (hy2Front, hy2Back) = hy2.partition { it.verifiedAt > recent }
-        val rest = all.filter { it.id !in hy2Ids }.take((limit - hy2.size).coerceAtLeast(0))
-        return (hy2Front + rest + hy2Back).take(limit)
+        if (all.isEmpty()) return emptyList()
+        val now = System.currentTimeMillis()
+        val (recent, snap) = try {
+            healthLedger.recentSuccesses(net, RECENT_SUCCESS_WINDOW_MS) to healthLedger.snapshot(net, now)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {   // the ledger is an optimisation — never block a connect on it
+            emptyList<String>() to ServerHealthLedger.Snapshot(emptySet(), emptySet())
+        }
+        return withContext(Dispatchers.Default) {
+            BalancerPoolPolicy.select(
+                BalancerPoolPolicy.Inputs(
+                    candidates = all,
+                    recentSuccesses = recent,
+                    coolingDown = snap.coolingDown,
+                    failedBefore = snap.failedBefore,
+                    tried = tried,
+                    seed = sessionSeed,
+                ),
+                limit,
+            )
+        }
     }
+
+    /** Legacy signature (no network known): same algorithm with [NetworkKey.UNKNOWN]. */
+    suspend fun getBalancerPool(excluded: Set<String>, limit: Int): List<ServerProfile> =
+        getBalancerPool(excluded, limit, NetworkKey.UNKNOWN)
 
     suspend fun getSelectedServer(): ServerProfile? = serverDao.getSelectedServer()
 
@@ -335,11 +380,17 @@ class ConfigRepository @Inject constructor(
         serverDao.markVerified(serverId, System.currentTimeMillis())
     }
 
-    /** Clears a server's verified-working stamp so it leaves the 24h working pool. */
+    /**
+     * Clears a server's verified-working stamp so it leaves the 24h working pool. GLOBAL (not per
+     * network): shown in the UI and used by manual best-server pick / balancer hints, but Auto-pool
+     * selection ([getBalancerPool]) uses the per-network [ServerHealthLedger] instead — callers
+     * that want a failure to affect the pool must also call [ServerHealthLedger.recordFailure].
+     */
     suspend fun markFailed(serverId: String) {
         serverDao.markFailed(serverId)
     }
 
+    /** GLOBAL failure streak (UI / manual pick only) — see [markFailed]; the pool uses the ledger. */
     suspend fun incrementConsecutiveFailure(serverId: String) {
         serverDao.incrementConsecutiveFailure(serverId)
     }
