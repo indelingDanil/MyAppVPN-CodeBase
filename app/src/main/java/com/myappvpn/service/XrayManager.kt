@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.myappvpn.data.geo.GeoDataStore
 import com.myappvpn.util.BinaryInstaller
+import com.myappvpn.util.XrayPoolPreflight
+import com.myappvpn.util.XrayTestRunner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -22,6 +24,11 @@ class XrayManager(private val context: Context) {
         // open it, unlike a 127.0.0.1 port). Xray adds "<path>.lock" next to it.
         private const val API_SOCKET_FILE = "xray_api.sock"
         private const val STARTUP_WAIT_MS = 800L
+        private const val STARTUP_POLL_MS = 50L
+        // A process that died during the startup wait: give the log reader this long to drain
+        // the pipe to EOF (the panic / config-error lines arrive last) before judging them.
+        private const val READER_DRAIN_MS = 2_000L
+        private const val PREFLIGHT_CONFIG_FILE = "xray_preflight.json"
         private const val STALE_TEST_CONFIG_MS = 60_000L
         // Geo-file recovery after a geodata start error: at most once per process (it may rewrite
         // ~30 MB and is pointless if the cause is not the files).
@@ -59,14 +66,23 @@ class XrayManager(private val context: Context) {
      * Start xray with given JSON config.
      * Returns true if started successfully.
      */
-    /** Config-load error line from the last start() (null if none) — lets the caller find a bad outbound. */
+    /**
+     * Config-load error line from the last start() (null if none) — lets the caller find a bad
+     * outbound. Also a Go panic ("panic: … @ <first stack frame>", see [lastStartPanicked]).
+     */
     @Volatile var lastStartError: String? = null
+        private set
+
+    /** The last start() died with a Go panic (names no outbound — see MyVpnService pre-flight). */
+    @Volatile var lastStartPanicked: Boolean = false
         private set
 
     suspend fun start(xrayConfigJson: String, allowGeoRecovery: Boolean = true): Boolean = withContext(Dispatchers.IO) {
         stop() // ensure clean state
         deleteApiSocket()
         lastStartError = null
+        lastStartPanicked = false
+        val errorScanner = XrayPoolPreflight.StartErrorScanner()
         // Written by the log reader thread, read here after the startup wait.
         val geoDataError = AtomicBoolean(false)
 
@@ -95,9 +111,9 @@ class XrayManager(private val context: Context) {
                             // In-memory tail for the developer report (secrets stripped when shown).
                             DiagLogs.xray.add(line)
                             val lower = line.lowercase()
-                            if (lower.contains("failed to load config") || lower.contains("failed to build")) {
-                                lastStartError = line
-                            }
+                            errorScanner.feed(line)
+                            errorScanner.error?.let { lastStartError = it }
+                            if (errorScanner.panicked) lastStartPanicked = true
                             if (lower.contains("common/geodata")) geoDataError.set(true)
                             val isError = ERROR_KEYWORDS.any { lower.contains(it) }
                             if (isError) _recentErrorCount.incrementAndGet()
@@ -122,12 +138,14 @@ class XrayManager(private val context: Context) {
                 } catch (_: InterruptedException) {}
             }.also { it.isDaemon = true; it.start() }
 
-            // Wait a bit for xray to start listening
-            delay(STARTUP_WAIT_MS)
+            // Wait a bit for xray to start listening (stop early if it dies).
+            val waitUntil = System.nanoTime() + STARTUP_WAIT_MS * 1_000_000
+            while (proc.isAlive && System.nanoTime() < waitUntil) delay(STARTUP_POLL_MS)
 
             val alive = proc.isAlive
-            // The process is dead: let the reader see its last lines before judging them.
-            if (!alive) readerThread.join(300)
+            // The process is dead: let the reader drain the pipe to EOF (bounded) before the
+            // error lines are judged — a fixed short wait raced it and lost the panic text.
+            if (!alive) readerThread.join(READER_DRAIN_MS)
             if (!alive && geoDataError.get() && allowGeoRecovery) {
                 // geoip/geosite unreadable: fall back to the previous set or the bundled assets
                 // and retry once — only if the files really are damaged (a "common/geodata" error
@@ -215,6 +233,23 @@ class XrayManager(private val context: Context) {
         } catch (e: Exception) {
             Log.w(TAG, "xray api ${args.joinToString(" ")} failed: ${e.message}")
             null
+        }
+    }
+
+    /**
+     * `xray run -test` on [xrayConfigJson] (no sockets, no network; ~150 ms on a phone): the
+     * pre-flight for balancer configs. Independent of the running process. Blocking — IO thread.
+     * The temp config holds secrets and is deleted right after.
+     */
+    fun testConfig(xrayConfigJson: String, timeoutMs: Long): XrayTestRunner.Run {
+        val file = File(context.filesDir, PREFLIGHT_CONFIG_FILE)
+        return try {
+            file.writeText(xrayConfigJson)
+            XrayTestRunner.run(BinaryInstaller.getXrayBinaryPath(context), file, context.filesDir, timeoutMs)
+        } catch (e: Exception) {
+            XrayTestRunner.Run(null, "xray -test failed to run: ${e.message}", timedOut = false, ok = false, elapsedMs = 0)
+        } finally {
+            try { file.delete() } catch (_: Exception) {}
         }
     }
 
