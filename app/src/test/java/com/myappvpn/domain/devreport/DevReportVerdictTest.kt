@@ -38,9 +38,38 @@ class DevReportVerdictTest {
         assertFalse(DevReportVerdict.ownerCheckDropsTraffic(100, 4, null))
         assertFalse(DevReportVerdict.ownerCheckDropsTraffic(100, 20, false))
         assertTrue(DevReportVerdict.ownerCheckDropsTraffic(10, 5, null))
-        assertTrue(DevReportVerdict.ownerCheckDropsTraffic(1000, 0, true))
+        // Degraded = switched to "allow": drops nothing any more, whatever the early counters say.
+        assertFalse(DevReportVerdict.ownerCheckDropsTraffic(1000, 0, true))
+        assertFalse(DevReportVerdict.ownerCheckDropsTraffic(100, 80, true))
         assertFalse(DevReportVerdict.ownerCheckDropsTraffic(null, null, null))
     }
+
+    @Test fun ownerDegradedParsedExactly() {
+        // T3 always appends the flag; a substring match on "degraded" flagged every report.
+        assertEquals(false, DevReportVerdict.parseOwnerDegraded("on, queries=120 denied=3 errors=0 ownerCheckDegraded=false, last denied: x"))
+        assertEquals(true, DevReportVerdict.parseOwnerDegraded("on, queries=9 denied=6 errors=0 ownerCheckDegraded=true invalidUidAllowed=4"))
+        assertEquals(null, DevReportVerdict.parseOwnerDegraded("off (api 29 < 30)"))
+        assertEquals(null, DevReportVerdict.parseOwnerDegraded(null))
+    }
+
+    @Test fun ownerDegradedIsANoteNotAProblem() {
+        assertEquals(listOf(Finding.ALL_OK), DevReportVerdict.verdicts(healthy.copy(ownerDegraded = false)))
+        assertEquals(
+            listOf(Finding.ALL_OK, Finding.OWNER_CHECK_DEGRADED),
+            DevReportVerdict.verdicts(healthy.copy(ownerQueries = 10, ownerDenied = 8, ownerDegraded = true)),
+        )
+    }
+
+    @Test fun appPathNoInternetIsReportedAsNote() {
+        assertEquals(listOf(Finding.ALL_OK, Finding.APP_PATH_NO_INTERNET), DevReportVerdict.verdicts(healthy.copy(appPathNoInternet = true)))
+        assertEquals(
+            listOf(Finding.TUNNEL_DNS_DEAD, Finding.APP_PATH_NO_INTERNET),
+            DevReportVerdict.verdicts(healthy.copy(tunnelDnsOk = 0, appPathNoInternet = true)),
+        )
+    }
+
+    @Test fun cachedOnlyDnsIsPartial() =
+        assertEquals(listOf(Finding.PARTIAL), DevReportVerdict.verdicts(healthy.copy(tunnelDnsOk = 2, tunnelDnsTotal = 3)))
 
     @Test fun dnsDeadAndOwnerBothReported() {
         val v = DevReportVerdict.verdicts(healthy.copy(tunnelDnsOk = 0, ownerQueries = 50, ownerDenied = 40))

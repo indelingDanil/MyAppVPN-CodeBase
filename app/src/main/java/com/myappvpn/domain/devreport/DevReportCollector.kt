@@ -13,8 +13,11 @@ import com.myappvpn.data.datastore.AppPreferences
 import com.myappvpn.data.model.ServerProfile
 import com.myappvpn.data.repository.ConfigRepository
 import com.myappvpn.data.repository.DnsRepository
+import com.myappvpn.data.geo.GeoDataStore
 import com.myappvpn.domain.OpenFluxEndpoint
+import com.myappvpn.domain.validation.AppPathProbe
 import com.myappvpn.service.ActiveMode
+import com.myappvpn.service.AppPathHealth
 import com.myappvpn.service.DiagLogs
 import com.myappvpn.service.LocalProxyAuth
 import com.myappvpn.service.MyVpnService
@@ -56,6 +59,15 @@ object DevReportCollector {
     private val TCP_DOMAINS = listOf("google.com", "ya.ru")
     private val TCP_IPS = listOf("1.1.1.1", "8.8.8.8", "77.88.8.8")
     private val DNS_NAMES = listOf("ya.ru", "google.com")
+
+    // "Российские сайты без VPN" on: ya.ru / 77.88.8.8 match the RU → direct rules, so through the
+    // SOCKS they would test the phone's own network, not the tunnel. Tunnel probes then use only
+    // non-RU targets; the RU ones run as a separate, labelled group ("direct via Xray").
+    private val TCP_DOMAINS_NON_RU = AppPathProbe.NON_RU_DOMAINS
+    private val TCP_IPS_NON_RU = listOf("1.1.1.1", "8.8.8.8")
+    private val DNS_NAMES_NON_RU = AppPathProbe.NON_RU_DOMAINS
+    private val RU_DIRECT_DOMAINS = listOf("ya.ru")
+    private val RU_DIRECT_IPS = listOf("77.88.8.8")
     private val DIRECT_NAMES = listOf("ya.ru", "google.com")
 
     private class NetInfo(
@@ -125,6 +137,9 @@ object DevReportCollector {
         val vpnPdName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) vpnNet?.lp?.privateDnsServerName?.takeIf { it.isNotBlank() } else null
         val privateDnsStrict = pdMode == "hostname" || lpPdName != null || vpnPdName != null
 
+        // "Российские сайты без VPN" (RU → direct routing) — decides the tunnel probe targets.
+        val ruDirect = runCatching { prefs.ruBypassEnabled.first() }.getOrDefault(false)
+
         // ── Probes (parallel) ──
         // Own scope: a blocking probe (e.g. a stuck resolver) must not hold the report back —
         // after the deadline it's reported as timeout and left to finish on its own.
@@ -135,10 +150,23 @@ object DevReportCollector {
                 list += Triple(label, group, probeScope.async { block() })
             }
             if (vpnConnected) {
-                TCP_DOMAINS.forEach { h -> add("$h:443", G_TCP_DOMAIN) { TunnelProbes.tcpTls(socksPort, creds, h, 443, TCP_TIMEOUT_MS) } }
-                TCP_IPS.forEach { h -> add("$h:443", G_TCP_IP) { TunnelProbes.tcpTls(socksPort, creds, h, 443, TCP_TIMEOUT_MS) } }
+                val tcpDomains = if (ruDirect) TCP_DOMAINS_NON_RU else TCP_DOMAINS
+                val tcpIps = if (ruDirect) TCP_IPS_NON_RU else TCP_IPS
+                val dnsNames = if (ruDirect) DNS_NAMES_NON_RU else DNS_NAMES
+                tcpDomains.forEach { h -> add("$h:443", G_TCP_DOMAIN) { TunnelProbes.tcpTls(socksPort, creds, h, 443, TCP_TIMEOUT_MS) } }
+                tcpIps.forEach { h -> add("$h:443", G_TCP_IP) { TunnelProbes.tcpTls(socksPort, creds, h, 443, TCP_TIMEOUT_MS) } }
                 add("https://1.1.1.1/cdn-cgi/trace", G_TRACE) { TunnelProbes.cloudflareTrace(socksPort, creds, TRACE_TIMEOUT_MS) }
-                DNS_NAMES.forEach { n -> add("$n → 172.19.0.2:53", G_DNS) { TunnelProbes.dnsViaUdpAssociate(socksPort, creds, n) } }
+                dnsNames.forEach { n -> add("$n → 172.19.0.2:53", G_DNS) { TunnelProbes.dnsViaUdpAssociate(socksPort, creds, n) } }
+                // A never-asked name: only the live resolver can answer it (Xray serves cached names
+                // for 24 h even with a dead DoH). Counted with the DNS group: cached-only answers = PARTIAL.
+                add(L("случайное имя (без кэша) → 172.19.0.2:53", "random name (uncached) → 172.19.0.2:53"), G_DNS_FRESH) {
+                    TunnelProbes.dnsViaUdpAssociate(socksPort, creds, null)
+                }
+                if (ruDirect) {
+                    (RU_DIRECT_DOMAINS + RU_DIRECT_IPS).forEach { h ->
+                        add("$h:443", G_RU_DIRECT) { TunnelProbes.tcpTls(socksPort, creds, h, 443, TCP_TIMEOUT_MS) }
+                    }
+                }
             }
             DIRECT_NAMES.forEach { n -> add(n, G_DIRECT_DNS) { directLookup(underlying?.network, n) } }
             DIRECT_NAMES.forEach { n -> add("$n:443", G_DIRECT_TCP) { directTls(underlying?.network, n) } }
@@ -157,7 +185,11 @@ object DevReportCollector {
         // ── Owner check ──
         val owner = MyVpnService.ownerCheckSnapshot()
         val ownerRaw = MyVpnService.ownerCheckStats()
-        val ownerDegraded = ownerRaw?.lowercase()?.let { it.contains("degraded") || it.contains("fail-open") }
+        val ownerDegraded = owner?.degraded ?: DevReportVerdict.parseOwnerDegraded(ownerRaw)
+
+        // ── App-path check of the service (watchdog) ──
+        val appPathHealth = MyVpnService.appPathHealth.value
+        val appPathLast = MyVpnService.lastAppPathReport
 
         // ── Split tunnelling ──
         val splitOn = runCatching { prefs.splitTunnelEnabled.first() }.getOrDefault(false)
@@ -172,12 +204,13 @@ object DevReportCollector {
                 tcpByIpOk = okCount(G_TCP_IP), tcpByIpTotal = group(G_TCP_IP).size,
                 tcpByDomainOk = okCount(G_TCP_DOMAIN), tcpByDomainTotal = group(G_TCP_DOMAIN).size,
                 httpsTraceOk = group(G_TRACE).firstOrNull()?.result?.ok,
-                tunnelDnsOk = okCount(G_DNS), tunnelDnsTotal = group(G_DNS).size,
+                tunnelDnsOk = okCount(G_DNS) + okCount(G_DNS_FRESH), tunnelDnsTotal = group(G_DNS).size + group(G_DNS_FRESH).size,
                 ownerQueries = owner?.queries, ownerDenied = owner?.denied, ownerDegraded = ownerDegraded,
                 privateDnsStrict = privateDnsStrict,
                 splitIncludeApps = if (vpnConnected && splitInclude) splitApps else 0,
                 directDnsOk = okCount(G_DIRECT_DNS), directDnsTotal = group(G_DIRECT_DNS).size,
                 directTcpOk = okCount(G_DIRECT_TCP), directTcpTotal = group(G_DIRECT_TCP).size,
+                appPathNoInternet = vpnConnected && appPathHealth == AppPathHealth.NO_INTERNET,
             )
         )
 
@@ -248,6 +281,8 @@ object DevReportCollector {
                 else -> L("исключить выбранные, приложений: $splitApps", "exclude selected, apps: $splitApps")
             }
         )
+        sb.appendLine(L("Российские сайты без VPN: ", "Russian sites without VPN: ") + yn(ruDirect))
+        sb.appendLine(L("Гео-базы: ", "Geo databases: ") + geoStatus(context, ru))
         runCatching { dnsRepository.effectiveConfig() }.getOrNull()?.let { eff ->
             sb.appendLine("DNS (Xray): " + eff.servers.joinToString { describeDnsEntry(it.address, it.port) } +
                 "; queryStrategy=" + eff.queryStrategy +
@@ -261,6 +296,10 @@ object DevReportCollector {
             appendGroup(sb, results, G_TCP_IP, L("TCP+TLS по IP:", "TCP+TLS by IP:"))
             appendGroup(sb, results, G_TRACE, "HTTPS:")
             appendGroup(sb, results, G_DNS, L("DNS через туннель (UDP :53 → dns-out, как у приложений):", "DNS through the tunnel (UDP :53 → dns-out, the apps' path):"))
+            appendGroup(sb, results, G_DNS_FRESH, L("Живой ли резолвер (имя не из кэша):", "Is the resolver alive (name not in cache):"))
+            appendGroup(sb, results, G_RU_DIRECT, L(
+                "Российские адреса (через Xray → direct, мимо сервера; в итог не входят):",
+                "Russian targets (via Xray → direct, bypassing the server; not in the verdict):"))
         } else {
             sb.appendLine(L("— Проверки через туннель: не выполнялись (VPN не подключён) —", "— Checks through the tunnel: skipped (VPN not connected) —"))
         }
@@ -268,6 +307,11 @@ object DevReportCollector {
         sb.appendLine(L("— Напрямую (мимо VPN, сеть: ", "— Direct (bypassing the VPN, network: ") + (underlying?.transport ?: L("по умолчанию", "default")) + ") —")
         appendGroup(sb, results, G_DIRECT_DNS, L("Системный резолвер:", "System resolver:"))
         appendGroup(sb, results, G_DIRECT_TCP, "TCP+TLS:")
+        sb.appendLine()
+
+        sb.appendLine(L("— Проверка пути приложений (фоновая) —", "— App-path check (background) —"))
+        sb.appendLine(L("Состояние: ", "State: ") + appPathHealth.name)
+        sb.appendLine(L("Последняя: ", "Last: ") + (appPathLast?.let { clean(it) } ?: "—"))
         sb.appendLine()
 
         sb.appendLine(L("— Проверка владельца сокета —", "— Owner check —"))
@@ -293,6 +337,21 @@ object DevReportCollector {
     private const val G_DNS = "dns"
     private const val G_DIRECT_DNS = "direct_dns"
     private const val G_DIRECT_TCP = "direct_tcp"
+    private const val G_DNS_FRESH = "dns_fresh"
+    private const val G_RU_DIRECT = "ru_direct"
+
+    /** "built-in (APK)" / "updated 2026-11-20 14:03 (raw.githubusercontent.com)". */
+    private fun geoStatus(context: Context, ru: Boolean): String {
+        val meta = runCatching { GeoDataStore.forContext(context).meta() }.getOrNull()
+            ?: return if (ru) "нет данных" else "unknown"
+        return if (meta.source == GeoDataStore.SOURCE_DOWNLOAD && meta.updatedAt > 0) {
+            val date = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(meta.updatedAt))
+            (if (ru) "обновлены $date" else "updated $date") +
+                meta.mirrorHost.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        } else {
+            if (ru) "встроенные (из APK)" else "built-in (APK)"
+        }
+    }
 
     private class Row(val label: String, val group: String, val result: TunnelProbes.Result)
 

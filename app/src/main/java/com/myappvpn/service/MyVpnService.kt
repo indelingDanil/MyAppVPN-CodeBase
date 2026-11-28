@@ -182,7 +182,7 @@ class MyVpnService : VpnService() {
 
         /** Developer report: raw owner-check counters of the live TUN; null = no TUN. */
         fun ownerCheckSnapshot(): OwnerCheckSnapshot? = liveOwnerServer?.let {
-            OwnerCheckSnapshot(it.queries.get(), it.denied.get(), it.errors.get(), it.lastDenied)
+            OwnerCheckSnapshot(it.queries.get(), it.denied.get(), it.errors.get(), it.lastDenied, it.ownerCheckDegraded)
         }
 
         // Socket-owner server of the live TUN (GitHub issue #8) — read by diagnostics.

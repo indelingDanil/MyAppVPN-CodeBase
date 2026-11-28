@@ -38,4 +38,6 @@ data class OwnerCheckSnapshot(
     val denied: Long,
     val errors: Long,
     val lastDenied: String?,
+    /** The check switched itself to "allow" (OwnerUidServer.ownerCheckDegraded). */
+    val degraded: Boolean = false,
 )

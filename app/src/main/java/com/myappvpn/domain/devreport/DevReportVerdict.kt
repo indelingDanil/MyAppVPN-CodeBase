@@ -12,6 +12,8 @@ object DevReportVerdict {
         TUNNEL_DEAD,
         TUNNEL_DNS_DEAD,
         OWNER_CHECK_DROPS,
+        OWNER_CHECK_DEGRADED,
+        APP_PATH_NO_INTERNET,
         PRIVATE_DNS_STRICT,
         EXIT_DNS_BROKEN,
         SPLIT_INCLUDE,
@@ -34,7 +36,10 @@ object DevReportVerdict {
         val tunnelDnsTotal: Int = 0,
         val ownerQueries: Long? = null,
         val ownerDenied: Long? = null,
-        /** The owner check reports itself degraded (fail-open etc.); null = unknown. */
+        /**
+         * The owner check switched itself to "allow" for this session (the UID lookup looked broken,
+         * OwnerUidServer.ownerCheckDegraded): it no longer drops anything; null = unknown.
+         */
         val ownerDegraded: Boolean? = null,
         /** Android Private DNS in strict ("hostname") mode. */
         val privateDnsStrict: Boolean = false,
@@ -45,16 +50,34 @@ object DevReportVerdict {
         val directDnsTotal: Int = 0,
         val directTcpOk: Int = 0,
         val directTcpTotal: Int = 0,
+        /** The service's own app-path check (watchdog) currently says "no internet" for apps. */
+        val appPathNoInternet: Boolean = false,
     )
 
     const val OWNER_MIN_DENIED = 5L
 
+    /** Notes: findings that never replace the headline (ALL_OK / PARTIAL stays first). */
+    private val NOTES = setOf(Finding.SPLIT_INCLUDE, Finding.OWNER_CHECK_DEGRADED, Finding.APP_PATH_NO_INTERNET)
+
+    /**
+     * A large share of owner-check lookups was denied. A degraded check (switched to "allow" after
+     * the lookup proved broken) drops nothing any more, whatever its early counters say.
+     */
     fun ownerCheckDropsTraffic(queries: Long?, denied: Long?, degraded: Boolean?): Boolean {
-        if (degraded == true) return true
+        if (degraded == true) return false
         val q = queries ?: return false
         val d = denied ?: return false
         return d >= OWNER_MIN_DENIED && d * 2 >= q
     }
+
+    private val OWNER_DEGRADED = Regex("""\bownerCheckDegraded=(true|false)\b""")
+
+    /**
+     * `ownerCheckDegraded=true|false` from MyVpnService.ownerCheckStats(); null = not in the text
+     * (check off / no TUN). NB: a plain contains("degraded") would match "ownerCheckDegraded=false".
+     */
+    fun parseOwnerDegraded(stats: String?): Boolean? =
+        stats?.let { OWNER_DEGRADED.find(it)?.groupValues?.get(1)?.toBooleanStrict() }
 
     fun verdicts(i: Input): List<Finding> {
         val out = ArrayList<Finding>()
@@ -78,12 +101,14 @@ object DevReportVerdict {
             out += Finding.EXIT_DNS_BROKEN
         }
         if (i.splitIncludeApps > 0) out += Finding.SPLIT_INCLUDE
-        val hardProblem = out.any { it != Finding.SPLIT_INCLUDE }
+        if (i.ownerDegraded == true) out += Finding.OWNER_CHECK_DEGRADED
+        if (i.appPathNoInternet) out += Finding.APP_PATH_NO_INTERNET
+        val hardProblem = out.any { it !in NOTES }
         if (!hardProblem) {
             // By IP: one reachable resolver is enough (a single IP may be filtered by the exit).
             val allOk = (i.tcpByIpTotal == 0 || i.tcpByIpOk > 0) && i.tcpByDomainOk == i.tcpByDomainTotal &&
                 i.tunnelDnsOk == i.tunnelDnsTotal && i.httpsTraceOk != false
-            // Headline first; SPLIT_INCLUDE stays as a secondary note.
+            // Headline first; notes stay secondary.
             out.add(0, if (allOk) Finding.ALL_OK else Finding.PARTIAL)
         }
         return out
@@ -119,6 +144,14 @@ object DevReportVerdict {
             Finding.EXIT_DNS_BROKEN -> L(
                 "Сервер не открывает сайты по имени (соединения по IP работают) — у сервера не работает DNS. Смените сервер.",
                 "The server can't open sites by name (connections by IP work) — DNS on the server side is broken. Switch servers."
+            )
+            Finding.OWNER_CHECK_DEGRADED -> L(
+                "Проверка владельца сокета на этом устройстве не работает (Android не отдаёт владельца соединения) и переключена в режим «пропускать»: соединения не режутся, но защита от чужих приложений, привязанных к VPN, ослаблена.",
+                "The socket-owner check doesn't work on this device (Android doesn't report the connection owner) and switched to \"allow\": nothing is dropped, but protection against other apps bound to the VPN is weaker."
+            )
+            Finding.APP_PATH_NO_INTERNET -> L(
+                "Фоновая проверка пути приложений (DNS через 172.19.0.2 + TLS) говорит «нет интернета» — см. «Проверка пути приложений». Если остальные проверки прошли, сбой был временным.",
+                "The background app-path check (DNS via 172.19.0.2 + TLS) says \"no internet\" — see \"App-path check\". If the other checks passed, the failure was temporary."
             )
             Finding.SPLIT_INCLUDE -> L(
                 "Включён режим «только выбранные приложения»: остальные приложения идут мимо VPN. Проверьте, что нужное приложение (браузер) в списке.",
