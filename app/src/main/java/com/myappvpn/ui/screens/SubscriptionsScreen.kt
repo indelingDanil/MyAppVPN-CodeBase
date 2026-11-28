@@ -442,6 +442,7 @@ private fun SubscriptionRow(
                 val why = st.empty
                 Text(
                     text = if (why != null) stringResource(R.string.subs_status_empty, emptySubscriptionText(ctx, why))
+                    else if (st.alreadyListed > 0) stringResource(R.string.subs_status_servers_dup, st.servers, st.alreadyListed)
                     else stringResource(R.string.subs_status_servers, st.servers),
                     color = if (why != null) AetherDisconnected else AetherTextTertiary,
                     fontSize = 11.sp,

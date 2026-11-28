@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="subs_status_servers">服务器：%1$d</string>
+    <string name="subs_status_servers_dup">服务器：%1$d（已存在于其他来源：%2$d）</string>
     <string name="subs_status_empty">没有服务器：%1$s</string>
     <string name="subs_added_empty">“%1$s”：0 个服务器 — %2$s</string>
     <string name="subs_empty_unreachable">订阅服务器无响应</string>
@@ -12,6 +13,8 @@
     <string name="subs_empty_plaintext">所有服务器均未加密（Xray 禁止）</string>
     <string name="subs_empty_ss_plugin">不支持 ss 插件</string>
     <string name="subs_empty_mixed">没有可用的服务器（%1$s）</string>
+    <string name="subs_empty_xray_json">Xray JSON：没有可用的服务器（%1$s）</string>
+    <string name="subs_empty_filtered">所有服务器都来自本应用不使用的国家</string>
     <string name="subs_reject_plaintext">未加密：%1$d</string>
     <string name="subs_reject_ss_plugin">ss 插件：%1$d</string>
     <string name="subs_reject_protocol">其他协议：%1$d</string>

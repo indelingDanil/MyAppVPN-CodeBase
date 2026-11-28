@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="subs_status_servers">Serverlar: %1$d</string>
+    <string name="subs_status_servers_dup">Serverlar: %1$d (boshqa manbalarda bor: %2$d)</string>
     <string name="subs_status_empty">Server yo‘q: %1$s</string>
     <string name="subs_added_empty">“%1$s”: 0 ta server — %2$s</string>
     <string name="subs_empty_unreachable">obuna serveri javob bermayapti</string>
@@ -12,6 +13,8 @@
     <string name="subs_empty_plaintext">barcha serverlar shifrlanmagan (Xray taqiqlaydi)</string>
     <string name="subs_empty_ss_plugin">ss plaginlari qo‘llab-quvvatlanmaydi</string>
     <string name="subs_empty_mixed">yaroqli server yo‘q (%1$s)</string>
+    <string name="subs_empty_xray_json">Xray JSON: yaroqli server yo‘q (%1$s)</string>
+    <string name="subs_empty_filtered">barcha serverlar ilova foydalanmaydigan mamlakatlardan</string>
     <string name="subs_reject_plaintext">shifrlanmagan: %1$d</string>
     <string name="subs_reject_ss_plugin">ss plagini: %1$d</string>
     <string name="subs_reject_protocol">boshqa protokol: %1$d</string>
