@@ -3073,14 +3073,16 @@ class MyVpnService : VpnService() {
             escalation.markTried(id)
             ledgerFailure(id, net)
         }
-        val id = tagToServerId(tag) ?: return
-        ledgerSuccess(id, net)
-        safeDb("markVerified") { configRepository.markVerified(id) }
+        // The apps' path works: the search state ends even when the route has no known pin
+        // (API disabled / observatory routing), else EXHAUSTED would stick on a working tunnel.
         escalation.onSuccess()
         if (healthOverlay != null) {
             healthOverlay = null
             setHealth(appPathTracker.health)
         }
+        val id = tagToServerId(tag) ?: return
+        ledgerSuccess(id, net)
+        safeDb("markVerified") { configRepository.markVerified(id) }
     }
 
     // ── Auto: pinning and searching ─────────────────────────────────────────────
