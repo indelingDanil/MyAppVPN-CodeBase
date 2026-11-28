@@ -137,7 +137,10 @@ class ConnectVpnUseCase @Inject constructor(
         val poolIds = ArrayList(pairs.map { it.first.id })   // index == proxy-N
 
         val hotspotSharing = preferences.hotspotSharing.first()
-        val xrayJson = XrayConfigBuilder.buildBalancer(configs, socksPort = TEMPLATE_SOCKS_PORT)
+        val xrayJson = XrayConfigBuilder.buildBalancer(
+            configs, socksPort = TEMPLATE_SOCKS_PORT,
+            hints = ConfigRepository.balancerHints(pairs.map { it.first }),
+        )
         return BalancerSpec(xrayJson, "Авто • ${configs.size} серверов", hotspotSharing, poolIds)
     }
 
