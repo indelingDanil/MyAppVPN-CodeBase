@@ -87,10 +87,11 @@ object DnsConfigInjector {
     const val SERVE_EXPIRED_TTL = 86400
 
     /**
-     * Last-resort plain UDP resolvers (queried through the exit): Google + Yandex — a foreign and
-     * a Russian anycast, so at least one is likely reachable from exits in RU data centers too.
+     * Plain UDP resolvers (queried through the exit) racing the DoH ones: Google + Cloudflare.
+     * Not Yandex: since they share one group with DoH, a Russian resolver could win the race and
+     * hand out RKN stub IPs for blocked sites.
      */
-    val PLAIN_FALLBACK_SERVERS: List<String> = listOf("8.8.8.8", "77.88.8.8")
+    val PLAIN_FALLBACK_SERVERS: List<String> = listOf("8.8.8.8", "1.0.0.1")
 
     fun inject(configJson: String, dns: EffectiveDns): String =
         inject(configJson, dns.servers, dns.hosts, dns.queryStrategy)
