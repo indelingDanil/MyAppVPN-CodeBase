@@ -43,6 +43,10 @@ import java.util.concurrent.atomic.AtomicLong
  *   of the packages routed through the VPN; an owner outside this set is answered -1 even if the
  *   system said otherwise. null = no extra restriction. See [appIdsForPackages].
  * @param allowOnUnsupported answer for API < 29: true → "-2" (allow), false → "-1" (drop all).
+ *
+ * Self-healing: if INVALID_UID dominates the first lookups of the session (the lookup itself is
+ * broken on this device, see [InvalidUidFallback]), INVALID_UID is answered "-2" (allow) for the
+ * rest of the session ([ownerCheckDegraded]); the include list still applies.
  */
 class OwnerUidServer(
     context: Context,
@@ -96,6 +100,14 @@ class OwnerUidServer(
     @Volatile var lastDenied: String? = null
         private set
 
+    private val fallback = InvalidUidFallback(allowedAppIds)
+
+    /** True once the session switched to allowing INVALID_UID (lookup deemed broken). */
+    val ownerCheckDegraded: Boolean get() = fallback.degraded
+
+    /** INVALID_UID answers turned into allow because of [ownerCheckDegraded]. */
+    val invalidUidAllowed: Long get() = fallback.invalidAllowed
+
     /** Binds the socket and starts serving. Returns false if the socket can't be created. */
     @Synchronized
     fun start(): Boolean {
@@ -134,7 +146,8 @@ class OwnerUidServer(
             clients.clear()
         }
         acceptThread = null
-        Log.i(TAG, "stopped: queries=${queries.get()} denied=${denied.get()} errors=${errors.get()}")
+        Log.i(TAG, "stopped: queries=${queries.get()} denied=${denied.get()} errors=${errors.get()} " +
+            "degraded=${fallback.degraded} invalidAllowed=${fallback.invalidAllowed}")
     }
 
     private fun acceptLoop(ss: LocalServerSocket) {
@@ -200,12 +213,16 @@ class OwnerUidServer(
             // SecurityException: we're not (yet / anymore) the active VPN.
             return error("lookup failed for '$line': ${e.javaClass.simpleName}: ${e.message}")
         }
-        if (uid == Process.INVALID_UID) return deny(line, "owner outside VPN")
-        val allowed = allowedAppIds
-        if (allowed != null && appId(uid) !in allowed) {
-            return deny(line, "uid=$uid not in the include list")
+        val verdict = fallback.decide(uid) { lookups, invalid ->
+            Log.w(TAG, "owner check degraded: $invalid of $lookups lookups returned INVALID_UID — " +
+                "getConnectionOwnerUid looks broken on this device (api=${Build.VERSION.SDK_INT}); " +
+                "allowing INVALID_UID for the rest of the session")
         }
-        return uid.toString()
+        return when (verdict) {
+            is InvalidUidFallback.Verdict.Deny -> deny(line, verdict.reason)
+            is InvalidUidFallback.Verdict.Allow ->
+                if (verdict.uid == Process.INVALID_UID) ANSWER_UNKNOWN_ALLOW else verdict.uid.toString()
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
