@@ -233,7 +233,7 @@ object DnsConfigInjector {
         })
     }
 
-    private val PROXY_PROTOCOLS = setOf("vless", "hysteria")
+    private val PROXY_PROTOCOLS = setOf("vless", "hysteria", "trojan", "shadowsocks")
 
     /** Tag of the first server (VLESS / Hysteria2) outbound ("proxy" in XrayConfigBuilder.build); fallback "proxy". */
     private fun findProxyOutboundTag(root: JSONObject): String {

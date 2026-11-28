@@ -3,6 +3,7 @@ package com.myappvpn.data.parser
 import com.myappvpn.data.model.VlessConfig
 import com.myappvpn.data.model.ServerProfile
 import com.myappvpn.util.IpLiteral
+import com.myappvpn.util.ShadowsocksMethods
 import com.myappvpn.util.XrayConfigBuilder
 import com.myappvpn.util.XrayJsonSanitizer
 import com.myappvpn.util.XrayParamValidators
@@ -16,8 +17,16 @@ object VlessUriParser {
      */
     fun parse(uri: String): VlessConfig? {
         if (hysteria2Prefix(uri) != null) return parseHysteria2(uri)
+        if (hasScheme(uri, TROJAN_SCHEME)) return parseTrojan(uri)
+        if (hasScheme(uri, SS_SCHEME)) return parseShadowsocks(uri)
         return parseVless(uri)
     }
+
+    private const val TROJAN_SCHEME = "trojan://"
+    private const val SS_SCHEME = "ss://"
+
+    private fun hasScheme(uri: String, scheme: String): Boolean =
+        uri.regionMatches(0, scheme, 0, scheme.length, ignoreCase = true)
 
     // ── Hysteria2 ───────────────────────────────────────────────────────────────
 
@@ -32,7 +41,9 @@ object VlessUriParser {
     }
 
     /** True if [line] (already trimmed) is a share link of a supported protocol. */
-    fun isSupportedLink(line: String): Boolean = line.startsWith("vless://") || hysteria2Prefix(line) != null
+    fun isSupportedLink(line: String): Boolean =
+        line.startsWith("vless://") || hysteria2Prefix(line) != null ||
+            hasScheme(line, TROJAN_SCHEME) || hasScheme(line, SS_SCHEME)
 
     private val HY2_CONGESTIONS = setOf("bbr", "reno", "brutal")   // force-brutal needs `up` → not supported
 
@@ -135,6 +146,177 @@ object VlessUriParser {
     }
     private val HOP_PORTS = Regex("""^(.*:)(\d+)[,\-].*$""")
 
+    // ── Trojan ──────────────────────────────────────────────────────────────────
+
+    /**
+     * `trojan://PASSWORD@HOST:PORT?security=tls|reality|none&type=tcp|ws|grpc|xhttp|…&sni&fp&alpn
+     * &path&host&serviceName&pbk&sid&pcs&vcn&ech&fm…#NAME` → Xray `trojan` outbound with the SAME
+     * streamSettings (and validation, [sanitizeForXray]) as VLESS.
+     *
+     * Trojan-specific rules (null = server skipped):
+     *  - PASSWORD = the whole userinfo, percent-decoded (split at the LAST '@'); must be non-empty.
+     *  - `security` absent → "tls" (trojan is TLS by definition; every client defaults to it).
+     *    `none` to a public address → skipped: Xray 26.11.9 validateOutboundTransportSecurity refuses
+     *    "trojan without TLS" exactly like plaintext VLESS.
+     *  - `flow` ignored (Xray refuses ANY trojan flow: "Flow for Trojan" removed feature).
+     *  - Param keys are matched case-insensitively (real lists carry `Host=`); `peer` = legacy `sni`;
+     *    no `sni` → first `host` (what v2rayN sends as the TLS server name).
+     *  - `allowInsecure` / `insecure` ignored (removed from Xray), as for VLESS.
+     */
+    private fun parseTrojan(uri: String, rejectPlaintext: Boolean = true): VlessConfig? = runCatching {
+        if (!hasScheme(uri, TROJAN_SCHEME)) return null
+        val fragmentIdx = uri.indexOf('#')
+        val name = if (fragmentIdx >= 0) percentDecode(uri.substring(fragmentIdx + 1)) else ""
+        val withoutScheme = (if (fragmentIdx >= 0) uri.substring(0, fragmentIdx) else uri).substring(TROJAN_SCHEME.length)
+
+        val queryIdx = withoutScheme.indexOf('?')
+        val beforeQuery = if (queryIdx >= 0) withoutScheme.substring(0, queryIdx) else withoutScheme
+        val queryString = if (queryIdx >= 0) withoutScheme.substring(queryIdx + 1) else ""
+
+        val atIdx = beforeQuery.lastIndexOf('@')
+        if (atIdx <= 0) return null
+        val password = percentDecode(beforeQuery.substring(0, atIdx))
+        if (password.isEmpty()) return null
+        val (address, port) = parseHostPort(beforeQuery.substring(atIdx + 1).substringBefore('/')) ?: return null
+
+        val raw = parseQueryParams(queryString)
+        val p = { key: String -> raw[key] ?: raw.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value }
+
+        val security = p("security")?.trim()?.lowercase()?.ifEmpty { null } ?: "tls"
+        val host = p("host").orEmpty()
+        val sni = (p("sni") ?: p("peer")).orEmpty().trim().ifEmpty {
+            if (security == "tls") host.split(',').firstOrNull()?.trim().orEmpty() else ""
+        }
+
+        VlessConfig(
+            uuid = "",
+            address = address,
+            port = port,
+            security = security,
+            sni = sni,
+            publicKey = p("pbk").orEmpty(),
+            shortId = p("sid").orEmpty(),
+            transport = p("type")?.ifEmpty { null } ?: "tcp",
+            fingerprint = p("fp") ?: "chrome",
+            wsPath = p("path") ?: "/",
+            grpcServiceName = p("serviceName").orEmpty(),
+            name = name,
+            host = host,
+            alpn = p("alpn")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty(),
+            spiderX = p("spx").orEmpty(),
+            headerType = p("headerType").orEmpty(),
+            xhttpMode = p("mode").orEmpty(),
+            xhttpExtra = p("extra").orEmpty(),
+            pinnedPeerCertSha256 = p("pcs").orEmpty(),
+            verifyPeerCertByName = p("vcn").orEmpty(),
+            echConfigList = p("ech").orEmpty(),
+            mldsa65Verify = p("pqv").orEmpty(),
+            grpcAuthority = p("authority").orEmpty(),
+            kcpMtu = p("mtu")?.let { XrayParamValidators.kcpMtu(it) } ?: 0,
+            kcpTti = p("tti")?.let { XrayParamValidators.kcpTti(it) } ?: 0,
+            kcpSeed = p("seed").orEmpty(),
+            finalMask = p("fm").orEmpty(),
+            protocol = VlessConfig.PROTOCOL_TROJAN,
+            password = password,
+        ).let { sanitizeForXray(it, rejectPlaintext) }
+    }.getOrNull()
+
+    // ── Shadowsocks ─────────────────────────────────────────────────────────────
+
+    /** ss:// link split into its parts (nothing validated yet). */
+    private data class SsParts(
+        val method: String, val password: String, val address: String, val port: Int,
+        val plugin: String, val name: String, val query: String,
+    )
+
+    /**
+     * Shadowsocks share links → Xray `shadowsocks` outbound (plain TCP/UDP, no streamSettings):
+     *  - SIP002: `ss://BASE64URL(method:password)@HOST:PORT/?plugin=…#NAME`, or the userinfo in plain
+     *    percent-encoded form `ss://method:password@…` (what SIP002 mandates for 2022-blake3).
+     *  - Legacy: `ss://BASE64(method:password@host:port)#NAME`.
+     *
+     * Rules (null = server skipped):
+     *  - `plugin` other than empty / "none" → skipped: Xray has no SIP003 plugins (v2ray-plugin's
+     *    mux sits OUTSIDE the ss encryption, obfs-local rewrites the stream) — such a server can't
+     *    be reached. ([unsupportedReason] tells the user.)
+     *  - method / password per [ShadowsocksMethods] (Xray 26.11.9's cipher list, 2022 key lengths,
+     *    multi-user "iPSK:uPSK"). Anything else would make Xray refuse the WHOLE config.
+     *  - Xray prints a deprecation warning for Shadowsocks ("no Forward Secrecy") but still runs it.
+     */
+    private fun parseShadowsocks(uri: String): VlessConfig? = runCatching {
+        val s = ssParts(uri) ?: return null
+        if (s.plugin.isNotEmpty()) return null
+        val method = ShadowsocksMethods.method(s.method) ?: return null
+        val password = ShadowsocksMethods.password(method, s.password) ?: return null
+        VlessConfig(
+            uuid = "",
+            address = s.address,
+            port = s.port,
+            security = "none",
+            transport = "tcp",
+            fingerprint = "",
+            wsPath = "",
+            name = s.name,
+            protocol = VlessConfig.PROTOCOL_SHADOWSOCKS,
+            password = password,
+            ssMethod = method,
+        )
+    }.getOrNull()
+
+    private fun ssParts(uri: String): SsParts? = runCatching {
+        if (!hasScheme(uri, SS_SCHEME)) return null
+        val fragmentIdx = uri.indexOf('#')
+        val name = if (fragmentIdx >= 0) percentDecode(uri.substring(fragmentIdx + 1)) else ""
+        val withoutScheme = (if (fragmentIdx >= 0) uri.substring(0, fragmentIdx) else uri).substring(SS_SCHEME.length)
+
+        val queryIdx = withoutScheme.indexOf('?')
+        val beforeQuery = if (queryIdx >= 0) withoutScheme.substring(0, queryIdx) else withoutScheme
+        val queryString = if (queryIdx >= 0) withoutScheme.substring(queryIdx + 1) else ""
+
+        val atIdx = beforeQuery.lastIndexOf('@')
+        val userInfo: String      // "method:password", decoded
+        val authority: String
+        if (atIdx > 0) {
+            val rawInfo = beforeQuery.substring(0, atIdx)
+            val decodedInfo = percentDecode(rawInfo)
+            // base64 never contains ':' → a ':' means the plain (percent-encoded) SIP002 form.
+            userInfo = if (decodedInfo.contains(':')) decodedInfo else (base64Text(decodedInfo) ?: return null)
+            authority = beforeQuery.substring(atIdx + 1).substringBefore('/')
+        } else {
+            val decoded = base64Text(percentDecode(beforeQuery.trimEnd('/'))) ?: return null
+            val at = decoded.lastIndexOf('@')
+            if (at <= 0) return null
+            userInfo = decoded.substring(0, at)
+            authority = decoded.substring(at + 1).trim()
+        }
+        val colon = userInfo.indexOf(':')
+        if (colon <= 0) return null
+        val (address, port) = parseHostPort(authority) ?: return null
+        val plugin = parseQueryParams(queryString)["plugin"].orEmpty().trim()
+            .takeUnless { it.isEmpty() || it.equals("none", ignoreCase = true) || it.startsWith("none;", ignoreCase = true) }
+            .orEmpty()
+        SsParts(
+            method = userInfo.substring(0, colon).trim(),
+            password = userInfo.substring(colon + 1),
+            address = address, port = port, plugin = plugin, name = name, query = queryString,
+        )
+    }.getOrNull()
+
+    /** Lenient base64 (standard or URL-safe, padding optional) → UTF-8 text with a ':'; else null. */
+    private fun base64Text(s: String): String? {
+        val cleaned = s.filterNot { it.isWhitespace() }.replace('-', '+').replace('_', '/').trimEnd('=')
+        if (cleaned.isEmpty() || cleaned.length % 4 == 1) return null
+        val padded = cleaned + "=".repeat((4 - cleaned.length % 4) % 4)
+        val bytes = runCatching { java.util.Base64.getDecoder().decode(padded) }.getOrNull() ?: return null
+        val text = runCatching {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        }.getOrNull() ?: return null
+        return text.takeIf { it.contains(':') }
+    }
+
     // ── VLESS ───────────────────────────────────────────────────────────────────
 
     /**
@@ -144,9 +326,18 @@ object VlessUriParser {
      */
     fun unsupportedReason(uri: String): String? {
         if (parse(uri) != null) return null
-        val raw = parseVless(uri, rejectPlaintext = false) ?: return null
-        return if (XrayConfigBuilder.isRejectedPlaintextVless(raw)) XrayConfigBuilder.PLAINTEXT_VLESS_ERROR else null
+        if (hasScheme(uri, SS_SCHEME)) {
+            return if (ssParts(uri)?.plugin?.isNotEmpty() == true) SS_PLUGIN_ERROR else null
+        }
+        val trojan = hasScheme(uri, TROJAN_SCHEME)
+        val raw = (if (trojan) parseTrojan(uri, rejectPlaintext = false) else parseVless(uri, rejectPlaintext = false))
+            ?: return null
+        if (!XrayConfigBuilder.isRejectedPlaintextVless(raw)) return null
+        return if (trojan) XrayConfigBuilder.PLAINTEXT_TROJAN_ERROR else XrayConfigBuilder.PLAINTEXT_VLESS_ERROR
     }
+
+    const val SS_PLUGIN_ERROR =
+        "Shadowsocks с плагином (v2ray-plugin / obfs) — ядро Xray плагины не поддерживает"
 
     private fun parseVless(uri: String, rejectPlaintext: Boolean = true): VlessConfig? = runCatching {
         if (!uri.startsWith("vless://")) return null
@@ -317,7 +508,7 @@ object VlessUriParser {
     }
 
     /**
-     * Parse list of share links (vless://, hysteria2://, hy2://) from subscription text (one per line).
+     * Parse list of share links (vless://, hysteria2://, hy2://, trojan://, ss://) from subscription text (one per line).
      * If the text contains no such links, try decoding it as base64 first — many third-party
      * subscriptions ship the whole list as a single base64 blob.
      */
@@ -354,7 +545,9 @@ object VlessUriParser {
     /** Text holds at least one supported share link (literal, not base64). */
     private fun containsLink(text: String): Boolean =
         text.contains("vless://") ||
-            text.contains(HY2_SCHEME, ignoreCase = true) || text.contains(HY2_ALIAS, ignoreCase = true)
+            text.contains(HY2_SCHEME, ignoreCase = true) || text.contains(HY2_ALIAS, ignoreCase = true) ||
+            // ':' is not in the base64 alphabet, so a base64 body never matches these.
+            text.contains(TROJAN_SCHEME, ignoreCase = true) || text.contains(SS_SCHEME, ignoreCase = true)
 
     // ── Stable identity ──────────────────────────────────────────────────────────
 
@@ -377,6 +570,8 @@ object VlessUriParser {
     internal fun identityKey(uri: String): String? = runCatching {
         val trimmed = uri.trim()
         if (hysteria2Prefix(trimmed) != null) return hysteria2IdentityKey(trimmed)
+        if (hasScheme(trimmed, TROJAN_SCHEME)) return trojanIdentityKey(trimmed)
+        if (hasScheme(trimmed, SS_SCHEME)) return shadowsocksIdentityKey(trimmed)
         if (!trimmed.regionMatches(0, "vless://", 0, 8, ignoreCase = true)) return null
         val withoutScheme = trimmed.substringBefore('#').substring(8)
 
@@ -435,6 +630,46 @@ object VlessUriParser {
 
         "hysteria2://${encode(auth)}@$normHost:$port?$query"
     }.getOrNull()
+
+    /**
+     * `trojan://<password, decoded then re-encoded>@<host>:<port>?<sorted k=v>` — own key space;
+     * host / port / query normalised exactly like VLESS.
+     */
+    private fun trojanIdentityKey(trimmed: String): String? = runCatching {
+        val withoutScheme = trimmed.substringBefore('#').substring(TROJAN_SCHEME.length)
+        val queryIdx = withoutScheme.indexOf('?')
+        val beforeQuery = if (queryIdx >= 0) withoutScheme.substring(0, queryIdx) else withoutScheme
+        val queryString = if (queryIdx >= 0) withoutScheme.substring(queryIdx + 1) else ""
+        val atIdx = beforeQuery.lastIndexOf('@')
+        if (atIdx <= 0) return null
+        val password = percentDecode(beforeQuery.substring(0, atIdx))
+        if (password.isEmpty()) return null
+        val (host, port) = parseHostPort(beforeQuery.substring(atIdx + 1).substringBefore('/')) ?: return null
+        "trojan://${encode(password)}@${normalizeHost(host)}:$port?${sortedQuery(queryString)}"
+    }.getOrNull()
+
+    /**
+     * `ss://<method lowercased>:<password>@<host>:<port>?<sorted k=v>` from the DECODED link, so
+     * the SIP002 base64 / plain / padded-or-not and legacy whole-base64 spellings of one server are
+     * one row.
+     */
+    private fun shadowsocksIdentityKey(trimmed: String): String? {
+        val s = ssParts(trimmed) ?: return null
+        return "ss://${encode(s.method.lowercase())}:${encode(s.password)}@${normalizeHost(s.address)}:${s.port}" +
+            "?${sortedQuery(s.query)}"
+    }
+
+    private fun normalizeHost(host: String): String {
+        val lowerHost = host.lowercase()
+        return if (lowerHost.contains(':')) {
+            "[" + (IpLiteral.canonicalIpv6(lowerHost) ?: lowerHost) + "]"
+        } else lowerHost.trimEnd('.')
+    }
+
+    private fun sortedQuery(queryString: String): String =
+        parseQueryList(queryString)
+            .sortedWith(compareBy<Pair<String, String>> { it.first }.thenBy { it.second })
+            .joinToString("&") { (k, v) -> "${encode(k)}=${encode(v)}" }
 
     /** All params as decoded (key, value) pairs, keeping duplicates and dropping empty segments. */
     private fun parseQueryList(query: String): List<Pair<String, String>> {

@@ -111,6 +111,26 @@ class XrayConfigDumpTest {
         val all = (pool + params.map { p(it.second) })
         dump("32_balancer_all_params", prepare(XrayConfigBuilder.buildBalancer(all), fragment = false, withDns = false))
         dump("33_balancer_all_params_fragment_dns", prepare(XrayConfigBuilder.buildBalancer(all), fragment = true, withDns = true))
+
+        // Trojan / Shadowsocks (T9): singles + everything in one balancer.
+        val t9 = listOf(
+            "40_trojan_ws_default_tls" to x.TROJAN_WS,
+            "41_trojan_tcp" to x.TROJAN_TCP,
+            "42_trojan_grpc_pcs" to x.TROJAN_GRPC,
+            "43_trojan_reality" to x.TROJAN_REALITY,
+            "44_trojan_xhttp_fm" to x.TROJAN_XHTTP_FM,
+            "45_trojan_plain_private" to x.TROJAN_PLAIN_PRIVATE,
+            "46_ss_aead" to x.SS_AEAD,
+            "47_ss_legacy" to x.SS_LEGACY,
+            "48_ss_aes" to x.SS_AES,
+            "49_ss_2022" to x.SS_2022,
+            "50_ss_2022_multi" to x.SS_2022_MULTI,
+            "51_ss_2022_chacha" to x.SS_2022_CHACHA,
+        )
+        for ((name, uri) in t9) dump(name, prepare(XrayConfigBuilder.build(p(uri)), fragment = true, withDns = true))
+        val mixed = all + t9.map { p(it.second) }
+        dump("52_balancer_all_protocols", prepare(XrayConfigBuilder.buildBalancer(mixed), fragment = false, withDns = false))
+        dump("53_balancer_all_protocols_fragment_dns", prepare(XrayConfigBuilder.buildBalancer(mixed), fragment = true, withDns = true))
     }
 
     /**

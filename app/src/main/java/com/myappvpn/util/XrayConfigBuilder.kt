@@ -726,9 +726,63 @@ object XrayConfigBuilder {
         return stream.optString("network").lowercase() !in FRAGMENT_SKIP_NETWORKS
     }
 
-    /** The server outbound for [config] — VLESS or Hysteria2 — tagged [tag]. */
-    private fun buildProxyOutbound(config: VlessConfig, tag: String = "proxy"): JSONObject =
-        if (config.isHysteria2) buildHysteria2Outbound(config, tag) else buildVlessOutbound(config, tag)
+    /** The server outbound for [config] — VLESS, Hysteria2, Trojan or Shadowsocks — tagged [tag]. */
+    private fun buildProxyOutbound(config: VlessConfig, tag: String = "proxy"): JSONObject = when {
+        config.isHysteria2 -> buildHysteria2Outbound(config, tag)
+        config.isTrojan -> buildTrojanOutbound(config, tag)
+        config.isShadowsocks -> buildShadowsocksOutbound(config, tag)
+        else -> buildVlessOutbound(config, tag)
+    }
+
+    /**
+     * Trojan outbound for Xray v26.11.9 (infra/conf/trojan.go TrojanClientConfig):
+     *
+     *     {"tag":T,"protocol":"trojan","settings":{"servers":[{"address":H,"port":P,"password":PW}]},
+     *      "streamSettings":{…exactly what a VLESS link with the same params gets…}}
+     *
+     * No `flow` (Xray refuses any trojan flow). Plaintext to a public address is refused by Xray
+     * ("trojan without TLS is prohibited") — the parser drops those, [isRejectedPlaintextVless] guards.
+     * Gets the "Обход DPI" fragment mask like VLESS (applyTlsFragment covers protocol "trojan").
+     */
+    private fun buildTrojanOutbound(config: VlessConfig, tag: String): JSONObject {
+        require(!isRejectedPlaintextVless(config)) { "$PLAINTEXT_TROJAN_ERROR: ${config.address}" }
+        return JSONObject().apply {
+            put("tag", tag)
+            put("protocol", "trojan")
+            put("settings", JSONObject().apply {
+                put("servers", JSONArray().put(JSONObject().apply {
+                    put("address", config.address)
+                    put("port", config.port)
+                    put("password", config.password)
+                }))
+            })
+            put("streamSettings", buildStreamSettings(config).also { TransportSettings.apply(it, config) })
+        }
+    }
+
+    /**
+     * Shadowsocks outbound for Xray v26.11.9 (infra/conf/shadowsocks.go ShadowsocksClientConfig;
+     * 2022-blake3-* methods go to proxy/shadowsocks_2022):
+     *
+     *     {"tag":T,"protocol":"shadowsocks",
+     *      "settings":{"servers":[{"address":H,"port":P,"method":M,"password":PW}]}}
+     *
+     * Method / password were validated by the parser (ShadowsocksMethods) — an unknown cipher or a
+     * bad 2022 key makes Xray refuse the whole config. No streamSettings: plain TCP (+UDP), no TLS,
+     * so no fragment mask either. Xray logs a non-removal deprecation warning for Shadowsocks.
+     */
+    private fun buildShadowsocksOutbound(config: VlessConfig, tag: String): JSONObject = JSONObject().apply {
+        put("tag", tag)
+        put("protocol", "shadowsocks")
+        put("settings", JSONObject().apply {
+            put("servers", JSONArray().put(JSONObject().apply {
+                put("address", config.address)
+                put("port", config.port)
+                put("method", config.ssMethod)
+                put("password", config.password)
+            }))
+        })
+    }
 
     /**
      * Hysteria2 outbound for Xray v26.11.9 (infra/conf: HysteriaClientConfig, HysteriaConfig,
@@ -794,10 +848,12 @@ object XrayConfigBuilder {
      * is public. So a VLESS server without TLS/REALITY is only usable with VLESS Encryption
      * (`encryption=mlkem768x25519plus…`) or on an address Xray treats as local. True = Xray would
      * reject [config] → never build it.
-     * (Hysteria2 is always TLS.) The parser already drops such links; this is the last guard.
+     * Trojan: the same rule ("trojan without TLS is prohibited…"; trojan has no encryption, so
+     * [VlessConfig.encryption] stays "none"). Hysteria2 is always TLS; Shadowsocks is its own
+     * encryption and isn't checked by Xray. The parser already drops such links; this is the last guard.
      */
     fun isRejectedPlaintextVless(config: VlessConfig): Boolean =
-        !config.isHysteria2 &&
+        (config.protocol == VlessConfig.PROTOCOL_VLESS || config.isTrojan) &&
             config.security.lowercase() !in setOf("tls", "reality") &&
             // VLESS Encryption (mlkem768x25519plus) is Xray's own sanctioned "no TLS" mode.
             config.encryption.ifEmpty { "none" } == "none" &&
@@ -806,6 +862,10 @@ object XrayConfigBuilder {
     /** User-facing reason for [isRejectedPlaintextVless] servers. */
     const val PLAINTEXT_VLESS_ERROR =
         "Сервер без шифрования (VLESS security=none) — ядро Xray такие подключения запрещает"
+
+    /** User-facing reason for a Trojan server [isRejectedPlaintextVless] rejects. */
+    const val PLAINTEXT_TROJAN_ERROR =
+        "Сервер без шифрования (Trojan security=none) — ядро Xray такие подключения запрещает"
 
     /**
      * IP literals Xray exempts from the TLS requirement: Go's net.IP IsPrivate / IsLoopback /

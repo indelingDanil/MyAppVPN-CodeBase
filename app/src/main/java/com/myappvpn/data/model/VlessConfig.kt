@@ -5,6 +5,10 @@ package com.myappvpn.data.model
  * the common fields (address / port / sni / alpn / name; security is always "tls", transport
  * "hysteria") plus the `hy*` fields below. VLESS-only fields (uuid, flow, reality, transport
  * extras) stay at their defaults for Hysteria2 and XrayConfigBuilder never emits them for it.
+ *
+ * [protocol] = "trojan": [password] + every VLESS transport/security field (same streamSettings
+ * builder); uuid / flow / encryption stay at their defaults. [protocol] = "shadowsocks":
+ * [ssMethod] + [password] over plain TCP (security "none", transport "tcp"; no plugins).
  */
 data class VlessConfig(
     val uuid: String,
@@ -41,18 +45,33 @@ data class VlessConfig(
     val kcpSeed: String = "",             // `seed` — mKCP legacy obfuscation password (→ finalmask mkcp-legacy)
     val finalMask: String = "",           // `fm` — sanitized finalmask JSON object ("" = none)
     // ── Protocol + Hysteria2-only fields ──
-    val protocol: String = PROTOCOL_VLESS, // "vless" | "hysteria2"
+    val protocol: String = PROTOCOL_VLESS, // "vless" | "hysteria2" | "trojan" | "shadowsocks"
     val hyAuth: String = "",              // userinfo of hysteria2://AUTH@… (URL-decoded; "user:pass" kept whole)
     val hyPinSha256: String = "",         // `pinSHA256` — lowercase hex, colons stripped (comma list allowed)
     val hyObfsPassword: String = "",      // `obfs=salamander` + `obfs-password` → finalmask udp salamander
     val hyCongestion: String = "",        // `fm` quicParams.congestion: "bbr" / "reno" / "brutal" ("" = Xray default)
     val hyMaxIdleTimeout: Int = 0,        // `fm` quicParams.maxIdleTimeout, s (0 = Xray default 30)
     val hyKeepAlivePeriod: Int = 0,       // `fm` quicParams.keepAlivePeriod, s (0 = Xray default)
+    // ── Trojan / Shadowsocks ──
+    val password: String = "",            // trojan: userinfo (decoded); ss: password / 2022 PSK list "k1:k2"
+    val ssMethod: String = "",            // ss: lowercase cipher, validated against Xray 26.11.9's list
 ) {
     val isHysteria2: Boolean get() = protocol == PROTOCOL_HYSTERIA2
+    val isTrojan: Boolean get() = protocol == PROTOCOL_TROJAN
+    val isShadowsocks: Boolean get() = protocol == PROTOCOL_SHADOWSOCKS
 
     companion object {
         const val PROTOCOL_VLESS = "vless"
         const val PROTOCOL_HYSTERIA2 = "hysteria2"
+        const val PROTOCOL_TROJAN = "trojan"
+        const val PROTOCOL_SHADOWSOCKS = "shadowsocks"
+
+        /** Short user-facing protocol name ("VLESS", "Trojan", "SS", "Hysteria2"). */
+        fun protocolLabel(protocol: String): String = when (protocol) {
+            PROTOCOL_HYSTERIA2 -> "Hysteria2"
+            PROTOCOL_TROJAN -> "Trojan"
+            PROTOCOL_SHADOWSOCKS -> "SS"
+            else -> "VLESS"
+        }
     }
 }
