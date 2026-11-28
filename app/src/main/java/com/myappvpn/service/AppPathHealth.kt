@@ -1,27 +1,69 @@
 package com.myappvpn.service
 
+import com.myappvpn.domain.validation.AppPathProbe
+import com.myappvpn.domain.validation.AppPathReport
 import com.myappvpn.domain.validation.AppPathResult
 
 /**
  * What the UI knows about the APPS' path through the tunnel (DNS via the TUN resolver + a TLS
  * connect to the answer — see [com.myappvpn.domain.validation.AppPathProbe]). Orthogonal to
  * [VpnState]: CONNECTED says the tunnel processes run, this says whether apps get internet.
+ *
+ * Was an enum until 2.4.0: the four old states keep their names (objects, so `==` / `when`
+ * branches written against the enum still compile); Auto's two search states carry data.
  */
-enum class AppPathHealth {
+sealed class AppPathHealth {
+    /** Enum-compatible name ("UNKNOWN", "SEARCHING", …) for logs / the developer report. */
+    val name: String
+        get() = when (this) {   // explicit: R8 renames classes in release builds
+            UNKNOWN -> "UNKNOWN"
+            CHECKING -> "CHECKING"
+            OK -> "OK"
+            NO_INTERNET -> "NO_INTERNET"
+            is SEARCHING -> "SEARCHING"
+            is EXHAUSTED -> "EXHAUSTED"
+        }
+
     /** Not checked / check unavailable (UNSUPPORTED, OpenFlux, no session) → plain "connected". */
-    UNKNOWN,
+    data object UNKNOWN : AppPathHealth()
     /** A check of a fresh route is running: "проверяем доступ…". */
-    CHECKING,
+    data object CHECKING : AppPathHealth()
     /** The last conclusive check passed. */
-    OK,
+    data object OK : AppPathHealth()
     /** Repeated conclusive failures: the tunnel is up but apps have no internet through it. */
-    NO_INTERNET,
+    data object NO_INTERNET : AppPathHealth()
+    /**
+     * Auto: the app is actively walking servers (side tests / re-pins). [tried] = distinct
+     * servers tested in this search session on this network, [total] = candidates in the
+     * current pool slice (≥ tried is not guaranteed across escalations — show "tried N").
+     */
+    data class SEARCHING(val tried: Int, val total: Int) : AppPathHealth()
+    /**
+     * Auto: no working server found on this network after every escalation; the session stays
+     * up on the last route and retries automatically at [nextRetryAtMs] (wall clock,
+     * System.currentTimeMillis). A network change or ConnectionController.retryAuto() retries
+     * at once.
+     */
+    data class EXHAUSTED(val nextRetryAtMs: Long) : AppPathHealth()
 }
 
 /** Pure decisions (unit-tested) around the app-path check. */
 object AppPathPolicy {
-    /** Auto mode: how many other servers the initial connect tries after failed checks. */
-    const val MAX_CONNECT_ALTERNATIVES = 2
+    /**
+     * Auto mode: how many other servers the initial connect re-pins to after failed checks
+     * (known-good ones first, then winners of side-test searches). Counted — the wall-clock
+     * budget alone used to stop the connect before any alternative was tried.
+     */
+    const val MAX_CONNECT_ALTERNATIVES = 4
+
+    /** Alternatives the connect always gets to try, whatever the wall clock says. */
+    const val MIN_CONNECT_ALTERNATIVES = 2
+
+    /** Soft wall-clock budget of the connect-time checks (after [MIN_CONNECT_ALTERNATIVES]). */
+    const val CONNECT_CHECK_BUDGET_MS = 30_000L
+
+    /** Hard cap: no new connect-time step after this long (the watchdog continues). */
+    const val CONNECT_CHECK_HARD_CAP_MS = 60_000L
 
     /** Consecutive conclusive failures before the UI says "no internet". */
     const val NO_INTERNET_AFTER = 2
@@ -30,6 +72,26 @@ object AppPathPolicy {
     const val UNSUPPORTED_LIMIT = 3
 
     fun isFailure(r: AppPathResult?): Boolean = r == AppPathResult.DNS_FAIL || r == AppPathResult.TCP_FAIL
+
+    /**
+     * A failed check that ran into its time budget (as opposed to a fast, definite refusal).
+     * On a server that is silently dropped (TSPU) the same-server retry only burns another
+     * ~7 s, so Auto skips it when it has somewhere else to go.
+     */
+    fun isTimeout(r: AppPathReport): Boolean = isFailure(r.result) && (
+        r.detail.contains("timeout", ignoreCase = true) || r.detail.contains("timed out", ignoreCase = true) ||
+            r.dnsMs >= AppPathProbe.DEFAULT_DNS_BUDGET_MS - 250 || r.tcpMs >= AppPathProbe.DEFAULT_TCP_BUDGET_MS - 250
+        )
+
+    /**
+     * May the connect start another step? Always for the first [MIN_CONNECT_ALTERNATIVES]
+     * alternatives (below the hard cap), then only within [CONNECT_CHECK_BUDGET_MS].
+     */
+    fun connectBudgetLeft(alternativesTried: Int, elapsedMs: Long): Boolean = when {
+        elapsedMs >= CONNECT_CHECK_HARD_CAP_MS -> false
+        alternativesTried < MIN_CONNECT_ALTERNATIVES -> true
+        else -> elapsedMs < CONNECT_CHECK_BUDGET_MS
+    }
 
     enum class ConnectDecision {
         /** Check passed → CONNECTED, health OK. */
@@ -49,7 +111,8 @@ object AppPathPolicy {
      * [retriedSame] = this server was already re-checked once (the first DoH query of a fresh
      * Xray includes the resolver's TLS handshake through the exit and may miss the budget).
      * [alternativesTried] = servers already re-pinned to; [hasAlternative] = Auto still has an
-     * untried candidate. Manual mode never switches the user's server.
+     * untried candidate. [timedOut] (see [isTimeout]): Auto with an alternative skips the
+     * same-server retry. Manual mode never switches the user's server.
      */
     fun onConnectCheck(
         result: AppPathResult,
@@ -57,12 +120,16 @@ object AppPathPolicy {
         retriedSame: Boolean,
         alternativesTried: Int,
         hasAlternative: Boolean,
-    ): ConnectDecision = when {
-        result == AppPathResult.OK -> ConnectDecision.CONNECTED_OK
-        result == AppPathResult.UNSUPPORTED -> ConnectDecision.CONNECTED_UNVERIFIED
-        !retriedSame -> ConnectDecision.RETRY_SAME_SERVER
-        autoMode && hasAlternative && alternativesTried < MAX_CONNECT_ALTERNATIVES -> ConnectDecision.TRY_NEXT_SERVER
-        else -> ConnectDecision.CONNECTED_NO_INTERNET
+        timedOut: Boolean = false,
+    ): ConnectDecision {
+        val canSwitch = autoMode && hasAlternative && alternativesTried < MAX_CONNECT_ALTERNATIVES
+        return when {
+            result == AppPathResult.OK -> ConnectDecision.CONNECTED_OK
+            result == AppPathResult.UNSUPPORTED -> ConnectDecision.CONNECTED_UNVERIFIED
+            !retriedSame && !(timedOut && canSwitch) -> ConnectDecision.RETRY_SAME_SERVER
+            canSwitch -> ConnectDecision.TRY_NEXT_SERVER
+            else -> ConnectDecision.CONNECTED_NO_INTERNET
+        }
     }
 
     fun healthFor(d: ConnectDecision): AppPathHealth = when (d) {

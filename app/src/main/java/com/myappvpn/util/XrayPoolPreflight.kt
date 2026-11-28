@@ -122,15 +122,11 @@ object XrayPoolPreflight {
         emptyList()
     }
 
-    /** Members of [configJson] that already are quarantine blackholes. */
-    fun quarantinedMembers(configJson: String): Set<String> = try {
-        val outs = JSONObject(configJson).optJSONArray("outbounds") ?: JSONArray()
-        (0 until outs.length()).mapNotNull { outs.optJSONObject(it) }
-            .filter { it.optString("tag").startsWith(MEMBER_PREFIX) && it.optString("protocol") == "blackhole" }
-            .mapTo(HashSet()) { it.optString("tag") }
-    } catch (_: Exception) {
-        emptySet()
-    }
+    /**
+     * Members of [configJson] that already are blackholes — pre-flight quarantine AND builder-time
+     * outbound-guard stand-ins. Single source of truth: [XrayConfigBuilder.blackholeMemberTags].
+     */
+    fun quarantinedMembers(configJson: String): Set<String> = XrayConfigBuilder.blackholeMemberTags(configJson)
 
     /**
      * [configJson] with the outbounds tagged [tags] replaced by same-tag blackholes — proxy-N

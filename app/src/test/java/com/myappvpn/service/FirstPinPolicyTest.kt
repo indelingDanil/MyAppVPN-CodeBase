@@ -1,132 +1,157 @@
 package com.myappvpn.service
 
-import com.myappvpn.data.model.ServerProfile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 class FirstPinPolicyTest {
 
-    private val now = System.currentTimeMillis()   // ServerProfile.score() reads the wall clock
+    private val pool = (0 until 10).map { "s$it" }
 
-    private fun s(
-        id: String,
-        latency: Int = 100,
-        verifiedMinAgo: Long? = null,
-        consecutiveFailures: Int = 0,
-    ) = ServerProfile(
-        id = id, name = id, flag = "", country = "Germany", address = "203.0.113.1", port = 443,
-        vlessUri = "vless://$id", latencyMs = latency,
-        validationState = if (verifiedMinAgo != null) "VERIFIED" else "REACHABLE",
-        verifiedAt = verifiedMinAgo?.let { now - it * 60_000L } ?: 0L,
-        consecutiveFailures = consecutiveFailures,
-    )
-
-    private fun byId(vararg servers: ServerProfile) = servers.associateBy { it.id }
-
-    // ── knownGood ──
+    // ── knownGood (per-network ledger) ──
 
     @Test
-    fun noVerifiedAndNoLastGood_knowsNothing() {
-        val m = byId(s("a"), s("b"), s("c"))
-        assertEquals(emptyList<Int>(), FirstPinPolicy.knownGood(listOf("a", "b", "c"), m, null, now))
+    fun noRecentSuccesses_knowsNothing() {
+        assertEquals(emptyList<Int>(), FirstPinPolicy.knownGood(pool, emptyList()))
     }
 
     @Test
-    fun verifiedServerDeepInThePool_isPinnedFirst() {
-        // The field case: top of the pool (by ping) dead, the working one sits at proxy-30.
-        val pool = (0 until 50).map { "s$it" }
-        val servers = pool.map { if (it == "s30") s(it, latency = 400, verifiedMinAgo = 20) else s(it, latency = 50) }
-        val known = FirstPinPolicy.knownGood(pool, servers.associateBy { it.id }, null, now)
-        assertEquals(listOf(30), known)
+    fun recentSuccessDeepInThePool_isPinnedFirst_inLedgerOrder() {
+        // The field case: the working one sits deep in the pool; most recent success first.
+        assertEquals(listOf(7, 2), FirstPinPolicy.knownGood(pool, listOf("s7", "s2")))
     }
 
     @Test
-    fun lastGoodOnThisNetwork_beatsBetterScoredVerified() {
-        val m = byId(s("a", verifiedMinAgo = 5, latency = 50), s("b"), s("c", verifiedMinAgo = 300, latency = 500))
-        assertEquals(listOf(2, 0), FirstPinPolicy.knownGood(listOf("a", "b", "c"), m, "c", now))
-    }
-
-    @Test
-    fun lastGoodThatIsAlsoVerified_isNotListedTwice() {
-        val m = byId(s("a", verifiedMinAgo = 5), s("b", verifiedMinAgo = 10))
-        assertEquals(listOf(1, 0), FirstPinPolicy.knownGood(listOf("a", "b"), m, "b", now))
-    }
-
-    @Test
-    fun verifiedOrderedByScore() {
-        val m = byId(
-            s("slow", latency = 900, verifiedMinAgo = 5),
-            s("fast", latency = 80, verifiedMinAgo = 30),
-            s("old", latency = 80, verifiedMinAgo = 23 * 60),
+    fun knownGood_skipsBlackholesTriedAndUnknown_capped() {
+        val recent = listOf("gone", "s1", "s2", "s3", "s4", "s5", "s6")
+        val known = FirstPinPolicy.knownGood(
+            pool, recent, blackholeTags = setOf("proxy-2"), excludeIds = setOf("s3"),
         )
-        assertEquals(listOf(1, 2, 0), FirstPinPolicy.knownGood(listOf("slow", "fast", "old"), m, null, now))
+        assertEquals(listOf(1, 4, 5), known)
+        assertEquals(FirstPinPolicy.MAX_KNOWN_GOOD, known.size)
     }
 
+    // ── searchOrder ──
+
     @Test
-    fun stampsOlderThan24h_andFailingServers_areNotKnownGood() {
-        val m = byId(
-            s("stale", verifiedMinAgo = 25 * 60),
-            s("failing", verifiedMinAgo = 5, consecutiveFailures = 3),
-            s("ok", verifiedMinAgo = 60),
+    fun searchOrder_poolOrder_skipsTriedBlackholesAndMissing_capped() {
+        val present = pool.toSet() - "s4"
+        val order = FirstPinPolicy.searchOrder(
+            pool, present, excludeIds = setOf("s0", "s1"), blackholeTags = setOf("proxy-3"), max = 4,
         )
-        assertEquals(listOf(2), FirstPinPolicy.knownGood(listOf("stale", "failing", "ok"), m, "failing", now))
+        assertEquals(listOf(2, 5, 6, 7), order)
     }
 
     @Test
-    fun lastGoodOutsideThePool_isIgnored_andMissingRowsKeepIndices() {
-        // "gone" has no DB row: indices of the rest must still match proxy-N.
-        val m = byId(s("a"), s("c", verifiedMinAgo = 10))
-        assertEquals(listOf(2), FirstPinPolicy.knownGood(listOf("a", "gone", "c"), m, "zzz", now))
+    fun searchOrder_walksTheWholePool_notJustTheFirstDozen() {
+        val big = (0 until 50).map { "s$it" }
+        val tried = (0 until 40).map { "s$it" }.toSet()
+        assertEquals((40 until 50).toList(), FirstPinPolicy.searchOrder(big, big.toSet(), tried))
     }
 
     @Test
-    fun knownGood_isCapped() {
-        val pool = (0 until 10).map { "v$it" }
-        val m = pool.associateWith { s(it, verifiedMinAgo = 10) }
-        assertEquals(FirstPinPolicy.MAX_KNOWN_GOOD, FirstPinPolicy.knownGood(pool, m, null, now).size)
+    fun untriedLeft_countsNonBlackholeUntried() {
+        assertEquals(10, FirstPinPolicy.untriedLeft(pool, emptySet(), emptySet()))
+        assertEquals(7, FirstPinPolicy.untriedLeft(pool, setOf("s0", "s1"), setOf("proxy-9")))
+        assertEquals(0, FirstPinPolicy.untriedLeft(pool, pool.toSet() - "s9", setOf("proxy-9")))
     }
 
-    // ── quickTestCandidates ──
+    // ── nextAlternative ──
 
     @Test
-    fun quickTest_takesTopKInPoolOrder_skippingExcludedAndFailing() {
-        val pool = (0 until 20).map { "s$it" }
-        val m = pool.associateWith { s(it, consecutiveFailures = if (it == "s1") 5 else 0) }
-        val got = FirstPinPolicy.quickTestCandidates(pool, m, exclude = setOf(0), k = 4)
-        assertEquals(listOf(2, 3, 4, 5), got)
-    }
-
-    @Test
-    fun quickTest_allFailing_stillTestsSomething() {
-        val m = byId(s("a", consecutiveFailures = 4), s("b", consecutiveFailures = 9))
-        assertEquals(listOf(0, 1), FirstPinPolicy.quickTestCandidates(listOf("a", "b"), m))
+    fun nextAlternative_knownGoodThenSelectsThenWholePool() {
+        assertEquals("proxy-5", FirstPinPolicy.nextAlternative(setOf("proxy-0"), listOf("proxy-5"), "proxy-2", 10))
+        assertEquals("proxy-2", FirstPinPolicy.nextAlternative(setOf("proxy-0", "proxy-5"), listOf("proxy-5"), "proxy-2", 10))
+        val tried = (0 until 30).map { "proxy-$it" }.toSet()
+        assertEquals("proxy-30", FirstPinPolicy.nextAlternative(tried, emptyList(), null, 50))
+        assertNull(FirstPinPolicy.nextAlternative(tried, emptyList(), null, 30))
     }
 
     @Test
-    fun quickTest_defaultK_andBudgetFitsTheHttpTimeout() {
-        val pool = (0 until 50).map { "s$it" }
-        val m = pool.associateWith { s(it) }
-        assertEquals(FirstPinPolicy.QUICK_TEST_K, FirstPinPolicy.quickTestCandidates(pool, m).size)
-        assertTrue(FirstPinPolicy.QUICK_TEST_HTTP_TIMEOUT_MS < FirstPinPolicy.QUICK_TEST_BUDGET_MS)
+    fun nextAlternative_neverABlackhole() {
+        val holes = setOf("proxy-0", "proxy-1", "proxy-7")
+        assertEquals("proxy-2", FirstPinPolicy.nextAlternative(emptySet(), listOf("proxy-7"), "proxy-1", 10, holes))
+        assertNull(FirstPinPolicy.nextAlternative(emptySet(), emptyList(), "proxy-0", 0, holes))
+        assertTrue(!FirstPinPolicy.pinnable("proxy-1", holes))
+        assertTrue(FirstPinPolicy.pinnable("proxy-2", holes))
+        assertTrue(!FirstPinPolicy.pinnable(null, holes))
     }
 
-    // ── LastGoodPins ──
+    // ── firstSuccessRolling (virtual time) ──
 
     @Test
-    fun lastGoodPins_perNetwork_forgetOnlyMatching() {
-        val p = LastGoodPins(capacity = 2)
-        assertNull(p.get(null))
-        p.put(1L, "a"); p.put(2L, "b")
-        assertEquals("a", p.get(1L))
-        p.forget(1L, "x")
-        assertEquals("a", p.get(1L))
-        p.forget(1L, "a")
-        assertNull(p.get(1L))
-        p.put(null, "c")   // no network → nothing remembered
-        p.put(3L, "c"); p.put(4L, "d")   // capacity 2 → oldest (2) evicted
-        assertNull(p.get(2L))
-        assertEquals("d", p.get(4L))
+    fun rolling_firstSuccessWins_andCancelsTheRest() = runTest {
+        val cancelled = AtomicInteger(0)
+        val r = FirstPinPolicy.firstSuccessRolling(listOf(1, 2, 3), concurrency = 3, budgetMs = 20_000) { i ->
+            try {
+                delay(if (i == 2) 1_000 else 5_000)
+                if (i == 2) "ok-$i" else null
+            } catch (e: CancellationException) {
+                cancelled.incrementAndGet()
+                throw e
+            }
+        }
+        assertEquals("ok-2", r)
+        assertEquals(1_000, currentTime)
+        assertEquals(2, cancelled.get())
+    }
+
+    @Test
+    fun rolling_neverMoreThanConcurrency_andRefillsAsSlotsFree() = runTest {
+        val running = AtomicInteger(0)
+        var peak = 0
+        val started = mutableListOf<Int>()
+        val r = FirstPinPolicy.firstSuccessRolling((0 until 20).toList(), concurrency = 6, budgetMs = 60_000) { i ->
+            started += i
+            peak = maxOf(peak, running.incrementAndGet())
+            try {
+                delay(if (i % 2 == 0) 1_000 else 3_000)
+                if (i == 13) "win" else null
+            } finally {
+                running.decrementAndGet()
+            }
+        }
+        assertEquals("win", r)
+        assertEquals(6, peak)
+        assertEquals((0..13).toList(), started.take(14))   // started in pool order
+    }
+
+    @Test
+    fun rolling_budgetCutsTheSearch() = runTest {
+        val finished = AtomicInteger(0)
+        val r = FirstPinPolicy.firstSuccessRolling(
+            (0 until 24).toList(), concurrency = 6, budgetMs = 20_000,
+            onFinished = { _, done -> finished.set(done) },
+        ) { delay(7_000); null as String? }
+        assertNull(r)
+        assertEquals(20_000, currentTime)
+        assertEquals(12, finished.get())   // two full waves of 6 finished, the third was cut
+    }
+
+    @Test
+    fun rolling_allFail_returnsNullEarly_exceptionsCountAsFailures() = runTest {
+        val finished = AtomicInteger(0)
+        val r = FirstPinPolicy.firstSuccessRolling(
+            listOf(1, 2, 3), concurrency = 2, budgetMs = 20_000,
+            onFinished = { _, done -> finished.set(done) },
+        ) { i ->
+            delay(1_000)
+            if (i == 2) throw IllegalStateException("boom")
+            null as String?
+        }
+        assertNull(r)
+        assertEquals(2_000, currentTime)
+        assertEquals(3, finished.get())
+    }
+
+    @Test
+    fun rolling_emptyIsNull() = runTest {
+        assertNull(FirstPinPolicy.firstSuccessRolling(emptyList<Int>(), 6, 1_000) { "x" })
     }
 }

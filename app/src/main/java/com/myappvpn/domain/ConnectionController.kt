@@ -295,6 +295,20 @@ class ConnectionController @Inject constructor(
         connectPendingSince = System.currentTimeMillis()
     }
 
+    /**
+     * "Try again" for Auto (UI: EXHAUSTED / no internet). A live Auto session (connected or
+     * kill-switch blocked) starts its server search over at once — fresh pool for this network,
+     * tried list cleared. No session → a normal connect in the stored mode (the caller must have
+     * VPN permission, as for [connect]). A live non-Auto session is left alone.
+     */
+    fun retryAuto() = enqueue {
+        if (MyVpnService.requestAutoRetry()) {
+            Log.i(TAG, "Auto retry requested")
+            return@enqueue
+        }
+        if (!hasSession()) connectLocked()
+    }
+
     fun disconnect() = enqueue {
         connectPendingSince = 0L
         connectVpnUseCase.disconnect()

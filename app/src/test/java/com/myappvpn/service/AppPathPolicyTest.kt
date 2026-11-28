@@ -54,6 +54,53 @@ class AppPathPolicyTest {
     }
 
     @Test
+    fun autoTimeout_skipsSameServerRetry_onlyWithSomewhereToGo() {
+        assertEquals(
+            ConnectDecision.TRY_NEXT_SERVER,
+            AppPathPolicy.onConnectCheck(AppPathResult.DNS_FAIL, true, false, 0, hasAlternative = true, timedOut = true),
+        )
+        // No alternative → the retry is still worth it.
+        assertEquals(
+            ConnectDecision.RETRY_SAME_SERVER,
+            AppPathPolicy.onConnectCheck(AppPathResult.DNS_FAIL, true, false, 0, hasAlternative = false, timedOut = true),
+        )
+        // Manual never switches, timeout or not.
+        assertEquals(
+            ConnectDecision.RETRY_SAME_SERVER,
+            AppPathPolicy.onConnectCheck(AppPathResult.TCP_FAIL, false, false, 0, hasAlternative = true, timedOut = true),
+        )
+        // A fast definite failure keeps the warm-up retry.
+        assertEquals(ConnectDecision.RETRY_SAME_SERVER, decide(AppPathResult.DNS_FAIL, auto = true, hasAlt = true))
+    }
+
+    @Test
+    fun connectBudget_countsAlternatives_beforeTheWallClock() {
+        assertTrue(AppPathPolicy.connectBudgetLeft(0, 40_000))   // slow searches can't starve the alternatives
+        assertTrue(AppPathPolicy.connectBudgetLeft(1, 40_000))
+        assertFalse(AppPathPolicy.connectBudgetLeft(2, AppPathPolicy.CONNECT_CHECK_BUDGET_MS))
+        assertTrue(AppPathPolicy.connectBudgetLeft(3, AppPathPolicy.CONNECT_CHECK_BUDGET_MS - 1))
+        assertFalse(AppPathPolicy.connectBudgetLeft(0, AppPathPolicy.CONNECT_CHECK_HARD_CAP_MS))
+    }
+
+    @Test
+    fun isTimeout() {
+        fun rep(r: AppPathResult, detail: String, dns: Int = 100, tcp: Int = 0) =
+            com.myappvpn.domain.validation.AppPathReport(r, detail, dns, tcp, null)
+        assertTrue(AppPathPolicy.isTimeout(rep(AppPathResult.TCP_FAIL, "www.google.com → 1.2.3.4: timeout", tcp = 900)))
+        assertTrue(AppPathPolicy.isTimeout(rep(AppPathResult.DNS_FAIL, "resolver not answering", dns = 3_900)))
+        assertFalse(AppPathPolicy.isTimeout(rep(AppPathResult.TCP_FAIL, "www.google.com → 1.2.3.4: refused", tcp = 40)))
+        assertFalse(AppPathPolicy.isTimeout(rep(AppPathResult.OK, "timeout")))
+    }
+
+    @Test
+    fun healthStates_keepEnumStyleNames() {
+        // Old enum-style comparisons keep working; the new search states carry data.
+        assertEquals(AppPathHealth.CHECKING, AppPathPolicy.healthFor(ConnectDecision.RETRY_SAME_SERVER))
+        assertEquals(AppPathHealth.SEARCHING(3, 50), AppPathHealth.SEARCHING(3, 50))
+        assertTrue(AppPathHealth.EXHAUSTED(1L) != AppPathHealth.EXHAUSTED(2L))
+    }
+
+    @Test
     fun isFailure() {
         assertTrue(AppPathPolicy.isFailure(AppPathResult.DNS_FAIL))
         assertTrue(AppPathPolicy.isFailure(AppPathResult.TCP_FAIL))

@@ -155,61 +155,147 @@ class WatchdogPolicyTest {
         assertTrue("checks=$checks", checks in 280..300)   // was ~2300
     }
 
-    // ── M2: Auto app-path episode ───────────────────────────────────────────
+    // ── M2: Auto app-path episode (strong discriminator only) ───────────────
 
     @Test
-    fun auto_repinsUntilThreeServersFailed_thenHolds() {
+    fun auto_withoutEvidence_alwaysRepins_neverHolds() {
         val e = AutoAppPathEpisode()
-        assertEquals(AutoAppPathEpisode.Action.REPIN, e.onAppPathOnlyFailure("proxy-0"))
-        assertEquals(AutoAppPathEpisode.Action.REPIN, e.onAppPathOnlyFailure("proxy-1"))
-        assertEquals(AutoAppPathEpisode.Action.HOLD, e.onAppPathOnlyFailure("proxy-2"))
-        assertTrue(e.holding)
-        assertEquals(AutoAppPathEpisode.Action.HOLD, e.onAppPathOnlyFailure("proxy-2"))
-        assertEquals(setOf("proxy-0", "proxy-1", "proxy-2"), e.failedTags)
+        repeat(10) { i ->
+            assertEquals(AutoAppPathEpisode.Action.REPIN, e.onAppPathOnlyFailure("proxy-$i", notServerEvidence = false))
+        }
+        assertFalse("no permanent hold without a discriminator", e.holding)
     }
 
     @Test
-    fun auto_sameServerFailingTwiceCountsOnce() {
+    fun auto_dnsOnlyOnTwoServers_holds() {
         val e = AutoAppPathEpisode()
-        e.onAppPathOnlyFailure("proxy-0")
-        assertEquals(AutoAppPathEpisode.Action.REPIN, e.onAppPathOnlyFailure("proxy-0"))
+        assertEquals(AutoAppPathEpisode.Action.REPIN, e.onAppPathOnlyFailure("proxy-0", notServerEvidence = true))
+        assertEquals(AutoAppPathEpisode.Action.HOLD, e.onAppPathOnlyFailure("proxy-1", notServerEvidence = true))
+        assertTrue(e.holding)
+        assertEquals(AutoAppPathEpisode.Action.HOLD, e.onAppPathOnlyFailure("proxy-1", notServerEvidence = true))
+    }
+
+    @Test
+    fun auto_sameServerDnsOnlyTwiceCountsOnce() {
+        val e = AutoAppPathEpisode()
+        e.onAppPathOnlyFailure("proxy-0", notServerEvidence = true)
+        assertEquals(AutoAppPathEpisode.Action.REPIN, e.onAppPathOnlyFailure("proxy-0", notServerEvidence = true))
         assertFalse(e.holding)
     }
 
     @Test
-    fun auto_blameIsDeferredUntilAnotherServerPasses() {
+    fun auto_holdEndsWhenEvidenceDisappears() {
         val e = AutoAppPathEpisode()
-        e.onAppPathOnlyFailure("proxy-0")
-        e.onAppPathOnlyFailure("proxy-1")
-        assertEquals(listOf("proxy-0", "proxy-1"), e.onRouteOk("proxy-2"))
+        e.onAppPathOnlyFailure("proxy-0", true)
+        e.onAppPathOnlyFailure("proxy-1", true)
+        assertTrue(e.holding)
+        // Neutral endpoint now fails too (or TCP failure): it's the server after all → walk on.
+        assertEquals(AutoAppPathEpisode.Action.REPIN, e.onAppPathOnlyFailure("proxy-1", false))
+        assertFalse(e.holding)
+    }
+
+    @Test
+    fun auto_deferredBlameOnlyForDnsOnlyFailures() {
+        val e = AutoAppPathEpisode(notServerFaultAfter = 3)
+        e.onAppPathOnlyFailure("proxy-0", true)    // deferred
+        e.onAppPathOnlyFailure("proxy-1", false)   // blamed by the caller at once
+        e.onAppPathOnlyFailure("proxy-2", true)    // deferred
+        assertEquals(listOf("proxy-0", "proxy-2"), e.onRouteOk("proxy-3"))
         assertTrue(e.failedTags.isEmpty())
     }
 
     @Test
     fun auto_notServersFault_passOnHeldPinBlamesNobody() {
         val e = AutoAppPathEpisode()
-        listOf("proxy-0", "proxy-1", "proxy-2").forEach { e.onAppPathOnlyFailure(it) }
-        assertTrue(e.onRouteOk("proxy-2").isEmpty())
+        e.onAppPathOnlyFailure("proxy-0", true)
+        e.onAppPathOnlyFailure("proxy-1", true)
+        assertTrue(e.onRouteOk("proxy-1").isEmpty())
         assertFalse(e.holding)
     }
 
     @Test
-    fun auto_noAlternativeLeft_holds() {
-        val e = AutoAppPathEpisode()
-        e.onAppPathOnlyFailure("proxy-0")
-        e.hold()
-        assertEquals(AutoAppPathEpisode.Action.HOLD, e.onAppPathOnlyFailure("proxy-0"))
-        assertTrue(e.onRouteOk("proxy-0").isEmpty())
-    }
-
-    @Test
-    fun auto_seededFromConnect_andTunnelFailureEndsEpisode() {
+    fun auto_seedFromConnectNeverHolds_resetEndsEpisode() {
         val e = AutoAppPathEpisode()
         e.seed(listOf("proxy-3", "proxy-4", "proxy-5"))
-        assertTrue(e.holding)
-        e.reset()
         assertFalse(e.holding)
-        assertEquals(AutoAppPathEpisode.Action.REPIN, e.onAppPathOnlyFailure("proxy-5"))
+        assertEquals(setOf("proxy-3", "proxy-4", "proxy-5"), e.failedTags)
+        e.reset()
+        assertTrue(e.failedTags.isEmpty())
+    }
+
+    // ── Auto escalation: slices → EXHAUSTED back-off → retry ─────────────────
+
+    @Test
+    fun escalation_threeSlicesThenExhaustedWithGrowingBackoff() {
+        val x = AutoEscalation()
+        x.onNetwork("cell:250-99")
+        assertEquals(AutoEscalation.Decision.Escalate(1), x.onSliceExhausted(0))
+        assertEquals(AutoEscalation.Decision.Escalate(2), x.onSliceExhausted(0))
+        assertEquals(AutoEscalation.Decision.Escalate(3), x.onSliceExhausted(0))
+        assertEquals(AutoEscalation.Decision.Exhausted(10 * min), x.onSliceExhausted(0))
+        assertTrue(x.exhausted)
+        assertFalse(x.isRetryDue(10 * min - 1))
+        assertTrue(x.isRetryDue(10 * min))
+
+        x.beginRetry()
+        assertFalse(x.exhausted)
+        // A retry gets the full escalation budget again, the back-off keeps growing: 20, 30, 30.
+        repeat(3) { x.onSliceExhausted(0) }
+        assertEquals(AutoEscalation.Decision.Exhausted(20 * min), x.onSliceExhausted(0))
+        x.beginRetry(); repeat(3) { x.onSliceExhausted(0) }
+        assertEquals(AutoEscalation.Decision.Exhausted(30 * min), x.onSliceExhausted(0))
+        x.beginRetry(); repeat(3) { x.onSliceExhausted(0) }
+        assertEquals(AutoEscalation.Decision.Exhausted(30 * min), x.onSliceExhausted(0))
+    }
+
+    @Test
+    fun escalation_triedKeptAcrossEscalations_clearedOnRetry() {
+        val x = AutoEscalation()
+        x.onNetwork("wifi:1")
+        x.markTried(listOf("a", "b"))
+        x.onSliceExhausted(0)
+        x.markTried("c")
+        assertEquals(setOf("a", "b", "c"), x.tried)
+        x.beginRetry()
+        assertTrue(x.tried.isEmpty())
+    }
+
+    @Test
+    fun escalation_newNetworkResetsEverything_sameNetworkDoesNot() {
+        val x = AutoEscalation()
+        assertFalse("first network is not a change", x.onNetwork("wifi:1"))
+        x.markTried("a")
+        repeat(4) { x.onSliceExhausted(0) }
+        assertTrue(x.exhausted)
+        assertFalse(x.onNetwork("wifi:1"))
+        assertTrue(x.exhausted)
+        assertTrue(x.onNetwork("cell:250-01"))
+        assertFalse(x.exhausted)
+        assertTrue(x.tried.isEmpty())
+        assertEquals(0, x.escalations)
+        // Back-off starts from 10 min again on the new network.
+        repeat(3) { x.onSliceExhausted(0) }
+        assertEquals(AutoEscalation.Decision.Exhausted(10 * min), x.onSliceExhausted(0))
+    }
+
+    @Test
+    fun escalation_successResetsEscalationsAndBackoff_keepsTried() {
+        val x = AutoEscalation()
+        x.onNetwork("wifi:1")
+        x.markTried("a")
+        repeat(4) { x.onSliceExhausted(0) }
+        x.onSuccess()
+        assertFalse(x.exhausted)
+        assertEquals(0, x.escalations)
+        assertEquals(setOf("a"), x.tried)
+        assertEquals(AutoEscalation.Decision.Escalate(1), x.onSliceExhausted(0))
+    }
+
+    @Test
+    fun escalation_markTriedNullIsIgnored() {
+        val x = AutoEscalation()
+        x.markTried(null as String?)
+        assertTrue(x.tried.isEmpty())
     }
 
     @Test

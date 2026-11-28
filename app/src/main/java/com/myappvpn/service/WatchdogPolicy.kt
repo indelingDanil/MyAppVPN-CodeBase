@@ -158,21 +158,24 @@ class AppPathCadence(
 /**
  * Auto (balancer) mode: an "apps' path fails but the tunnel works" episode.
  *
- * The app-path check runs through the exit, but it fails for reasons that are not the server's
- * (a user DNS list whose resolvers fail from every exit, a throttled link blowing the DoH budget,
- * a device TLS/CA problem). So:
- *  - blame is deferred: a failed server is only marked failed once ANOTHER server passes the
- *    check (proof the first one was at fault) — [onRouteOk] returns those tags;
- *  - after [notServerFaultAfter] distinct servers failed while Telegram passed, the episode is
- *    "not the servers' fault" ([holding]): no more re-pins, nobody marked failed, warning kept,
- *    checks back off (see [AppPathCadence]);
- *  - a rebuild of the balancer is never decided here (only real tunnel failures do that).
+ * The app-path check runs through the exit, but it can fail for reasons that are not the
+ * server's (a user DNS list whose resolvers fail from every exit, a device TLS/CA problem). Only
+ * a STRONG discriminator may say so: Telegram AND a neutral endpoint (generate_204) both pass
+ * through the same pin while the apps' path fails on DNS ([onAppPathOnlyFailure]'s
+ * `notServerEvidence`). Then:
+ *  - blame is deferred: such a server is only blamed once ANOTHER server passes the check —
+ *    [onRouteOk] returns those tags;
+ *  - after [notServerFaultAfter] distinct servers failed that way, the episode is "not the
+ *    servers' fault" ([holding]): no more re-pins, nobody blamed, warning kept, checks back off.
+ * Without that evidence an apps'-path failure is the server's (or this network's to it): the
+ * caller records the failure at once and moves on ([Action.REPIN]); it also ends a hold.
  */
-class AutoAppPathEpisode(private val notServerFaultAfter: Int = 3) {
+class AutoAppPathEpisode(private val notServerFaultAfter: Int = 2) {
 
     enum class Action { REPIN, HOLD }
 
     private val failed = LinkedHashSet<String>()
+    private val deferred = LinkedHashSet<String>()
 
     /** Pins that failed the apps' path in this episode (re-pin skips them). */
     val failedTags: Set<String> get() = failed
@@ -180,40 +183,137 @@ class AutoAppPathEpisode(private val notServerFaultAfter: Int = 3) {
     var holding = false
         private set
 
-    /** Failures carried over from the connect-time check (its servers already failed). */
+    /** Failures carried over from the connect-time check (already blamed by the connect). */
     fun seed(tags: Collection<String>) {
         failed += tags
-        if (failed.size >= notServerFaultAfter) holding = true
-    }
-
-    /** The current pin [tag] failed the apps' path while the Telegram probe passed. */
-    fun onAppPathOnlyFailure(tag: String?): Action {
-        if (holding) return Action.HOLD
-        tag?.let { failed += it }
-        if (failed.size >= notServerFaultAfter) holding = true
-        return if (holding) Action.HOLD else Action.REPIN
-    }
-
-    /** No untried server left to re-pin to: stay where we are. */
-    fun hold() {
-        holding = true
     }
 
     /**
-     * The apps' path passed on [currentTag]. Returns the earlier pins of this episode to mark
-     * failed (another server works, so they were at fault) — none if the episode was "not the
-     * servers' fault" (a pass on the held pin means the cause went away). Ends the episode.
+     * The current pin [tag] failed the apps' path while Telegram passed. [notServerEvidence]:
+     * the neutral endpoint passed too and the failure is DNS-only (see the class doc).
+     */
+    fun onAppPathOnlyFailure(tag: String?, notServerEvidence: Boolean): Action {
+        tag?.let { failed += it }
+        if (!notServerEvidence) {
+            tag?.let { deferred -= it }
+            holding = false
+            return Action.REPIN
+        }
+        if (holding) return Action.HOLD
+        tag?.let { deferred += it }
+        if (deferred.size >= notServerFaultAfter) holding = true
+        return if (holding) Action.HOLD else Action.REPIN
+    }
+
+    /**
+     * The apps' path passed on [currentTag]. Returns the deferred (DNS-only) pins of this episode
+     * to blame now (another server works, so they were at fault) — none if the episode was "not
+     * the servers' fault" (a pass on the held pin means the cause went away). Ends the episode.
      */
     fun onRouteOk(currentTag: String?): List<String> {
-        val blame = if (holding) emptyList() else failed.filter { it != currentTag }
+        val blame = if (holding) emptyList() else deferred.filter { it != currentTag }
         reset()
         return blame
     }
 
-    /** The tunnel itself failed (Telegram unreachable): the regular re-pin / rebuild path takes over. */
+    /** The tunnel itself failed / new network: the regular failover takes over. */
     fun reset() {
         failed.clear()
+        deferred.clear()
         holding = false
+    }
+}
+
+/**
+ * Auto failover escalation for one session (pure, unit-tested; wall-clock ms).
+ *
+ *  - [tried]: server ids tried on the current network this session (failed side test, failed
+ *    pin, failed apps' path). Searches and rebuilds skip them, so every rebuild
+ *    (`getBalancerPool(…, net, tried)`) walks to the NEXT slice of the subscription instead of
+ *    returning the same 50.
+ *  - When the current pool has no untried candidate left: [onSliceExhausted] → [Decision.Escalate]
+ *    (rebuild with the next slice) up to [maxEscalations] times, then [Decision.Exhausted] with
+ *    a growing back-off ([backoffMs]: 10 → 20 → 30 min, then 30). The session stays up on its
+ *    last route meanwhile (no kill switch — nothing better exists on this network).
+ *  - [isRetryDue] / [beginRetry]: a back-off retry starts over (tried cleared; the per-network
+ *    ledger's cooldowns keep recently failed servers out of the pool).
+ *  - [onNetwork]: a different network → everything starts over at once.
+ *  - [onSuccess]: a server passed the apps' path → escalations / back-off reset (tried kept).
+ */
+class AutoEscalation(
+    private val maxEscalations: Int = MAX_ESCALATIONS,
+    private val backoffMs: List<Long> = BACKOFF_MS,
+) {
+    companion object {
+        const val MAX_ESCALATIONS = 3
+        val BACKOFF_MS = listOf(10 * 60_000L, 20 * 60_000L, 30 * 60_000L)
+    }
+
+    sealed class Decision {
+        /** Rebuild the pool with the next slice; [n] = 1-based escalation number. */
+        data class Escalate(val n: Int) : Decision()
+        /** Give up until [nextRetryAtMs]. */
+        data class Exhausted(val nextRetryAtMs: Long) : Decision()
+    }
+
+    var network: String? = null
+        private set
+    private val triedIds = LinkedHashSet<String>()
+    val tried: Set<String> get() = triedIds
+    var escalations = 0
+        private set
+    private var exhaustedRounds = 0
+    /** Non-null while EXHAUSTED: when the next automatic attempt is due. */
+    var nextRetryAtMs: Long? = null
+        private set
+
+    val exhausted: Boolean get() = nextRetryAtMs != null
+
+    /** Current network [key]. Returns true if it differs from the previous one (state reset). */
+    fun onNetwork(key: String): Boolean {
+        if (key == network) return false
+        val first = network == null
+        network = key
+        triedIds.clear()
+        escalations = 0
+        exhaustedRounds = 0
+        nextRetryAtMs = null
+        return !first
+    }
+
+    fun markTried(ids: Collection<String>) {
+        triedIds += ids
+    }
+
+    fun markTried(id: String?) {
+        if (id != null) triedIds += id
+    }
+
+    fun onSuccess() {
+        escalations = 0
+        exhaustedRounds = 0
+        nextRetryAtMs = null
+    }
+
+    fun onSliceExhausted(nowMs: Long): Decision {
+        if (escalations < maxEscalations) {
+            escalations++
+            return Decision.Escalate(escalations)
+        }
+        val wait = backoffMs[minOf(exhaustedRounds, backoffMs.size - 1)]
+        exhaustedRounds++
+        val at = nowMs + wait
+        nextRetryAtMs = at
+        return Decision.Exhausted(at)
+    }
+
+    fun isRetryDue(nowMs: Long): Boolean = nextRetryAtMs?.let { nowMs >= it } ?: false
+
+    /** A retry starts (back-off due / user retry): the walk begins again from the top. */
+    fun beginRetry() {
+        triedIds.clear()
+        escalations = 0
+        nextRetryAtMs = null
     }
 }
 
