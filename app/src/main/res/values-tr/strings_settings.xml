@@ -76,6 +76,12 @@
     <string name="subs_delete_title">Abonelik silinsin mi?</string>
     <string name="subs_delete_confirm">Sil</string>
     <string name="subs_cancel">İptal</string>
+    <string name="subs_ua_toggle">Özel User-Agent</string>
+    <string name="subs_ua_auto">Otomatik</string>
+    <string name="subs_ua_help">Boş bırakırsanız uygulama kendisi seçer. Sağlayıcınız yalnızca belirli uygulamalara izin veriyorsa doldurun.</string>
+    <string name="subs_ua_edit_title">Abonelik User-Agent</string>
+    <string name="subs_ua_save">Kaydet</string>
+    <string name="subs_cd_edit_ua">%1$s için User-Agent</string>
     <string name="subs_disable_last_title">Son kaynak kapatılsın mı?</string>
     <string name="subs_last_source_warning">Kaynak olmadan sunucu listesi boş kalacak.</string>
     <string name="subs_disable_confirm">Kapat</string>

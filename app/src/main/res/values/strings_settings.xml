@@ -82,6 +82,14 @@
     <string name="subs_delete_title">Удалить подписку?</string>
     <string name="subs_delete_confirm">Удалить</string>
     <string name="subs_cancel">Отмена</string>
+    <string name="subs_ua_label" translatable="false">User-Agent</string>
+    <string name="subs_ua_current" translatable="false">UA: %1$s</string>
+    <string name="subs_ua_toggle">Свой User-Agent</string>
+    <string name="subs_ua_auto">Автоматически</string>
+    <string name="subs_ua_help">Оставьте пустым — приложение подберёт сам. Нужен, если провайдер пускает только определённые приложения.</string>
+    <string name="subs_ua_edit_title">User-Agent подписки</string>
+    <string name="subs_ua_save">Сохранить</string>
+    <string name="subs_cd_edit_ua">User-Agent для %1$s</string>
     <string name="subs_disable_last_title">Выключить последний источник?</string>
     <string name="subs_last_source_warning">Без источников список серверов опустеет.</string>
     <string name="subs_disable_confirm">Выключить</string>

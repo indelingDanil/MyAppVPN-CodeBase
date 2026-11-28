@@ -167,4 +167,9 @@ dependencies {
     implementation(libs.zxing.core)
 
     debugImplementation(libs.androidx.ui.tooling)
+
+    // JVM unit tests (org.json: real implementation instead of the android.jar stubs)
+    testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
+    testImplementation(libs.org.json)
 }

@@ -76,6 +76,12 @@
     <string name="subs_delete_title">Жазылымды жою керек пе?</string>
     <string name="subs_delete_confirm">Жою</string>
     <string name="subs_cancel">Бас тарту</string>
+    <string name="subs_ua_toggle">Жеке User-Agent</string>
+    <string name="subs_ua_auto">Автоматты</string>
+    <string name="subs_ua_help">Бос қалдырсаңыз, қолданба өзі таңдайды. Провайдер тек белгілі қолданбаларды өткізсе, толтырыңыз.</string>
+    <string name="subs_ua_edit_title">Жазылым User-Agent-і</string>
+    <string name="subs_ua_save">Сақтау</string>
+    <string name="subs_cd_edit_ua">%1$s үшін User-Agent</string>
     <string name="subs_disable_last_title">Соңғы көзді өшіру керек пе?</string>
     <string name="subs_last_source_warning">Көздер болмаса, сервер тізімі бос қалады.</string>
     <string name="subs_disable_confirm">Өшіру</string>

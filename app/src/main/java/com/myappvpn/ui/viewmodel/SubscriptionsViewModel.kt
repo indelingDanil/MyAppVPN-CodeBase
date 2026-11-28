@@ -54,9 +54,9 @@ class SubscriptionsViewModel @Inject constructor(
 
     fun clearAddError() { _addError.value = null }
 
-    fun addSubscription(url: String) {
+    fun addSubscription(url: String, userAgent: String? = null) {
         viewModelScope.launch {
-            val error = subscriptionRepository.addCustom(url)
+            val error = subscriptionRepository.addCustom(url, userAgent)
             _addError.value = error
             if (error == null) {
                 _events.send(SubscriptionsEvent.Added)
@@ -76,6 +76,14 @@ class SubscriptionsViewModel @Inject constructor(
         viewModelScope.launch {
             subscriptionRepository.setEnabled(id, enabled)
             refreshPool()
+        }
+    }
+
+    /** Custom User-Agent for a custom subscription; blank = automatic. Re-fetches if enabled. */
+    fun setUserAgent(id: String, userAgent: String) {
+        viewModelScope.launch {
+            subscriptionRepository.setUserAgent(id, userAgent)
+            if (sources.value?.firstOrNull { it.id == id }?.enabled != false) refreshPool()
         }
     }
 

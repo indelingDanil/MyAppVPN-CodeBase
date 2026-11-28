@@ -2,10 +2,13 @@ package com.myappvpn.data.repository
 
 import com.myappvpn.data.datastore.AppPreferences
 import com.myappvpn.data.db.ServerDao
+import com.myappvpn.data.model.FetchTarget
 import com.myappvpn.data.model.ServerProfile
 import com.myappvpn.data.parser.VlessUriParser
 import com.myappvpn.data.remote.SubscriptionFetcher
 import com.myappvpn.data.remote.SubscriptionUrls
+import com.myappvpn.data.remote.UserAgentFallback
+import com.myappvpn.data.remote.UserAgents
 import com.myappvpn.service.MyVpnService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -56,20 +59,27 @@ class ConfigRepository @Inject constructor(
     private suspend fun fetchAndSaveServersLocked(): Result<Int> = runCatching {
         // Only enabled sources (built-in + custom) are fetched. Each source is a fallback chain
         // (identical mirrors) — take the first that works. Chains are fetched in parallel & merged.
-        val chains = subscriptionRepository.getEnabledChains()
+        val targets = subscriptionRepository.getEnabledTargets()
         // No enabled sources → do NOT prune the existing pool (don't brick the app when the user
         // toggles everything off). Just report 0; the current servers stay usable.
-        if (chains.isEmpty()) return@runCatching 0
+        if (targets.isEmpty()) return@runCatching 0
 
         val fetched: List<String?> = coroutineScope {
-            chains.map { chain ->
-                async { fetchFirstWorking(chain) }
+            targets.map { target ->
+                async {
+                    when (target) {
+                        is FetchTarget.Builtin -> fetchFirstWorking(target.chain)
+                        is FetchTarget.Custom -> fetchCustom(target)
+                    }
+                }
             }.map { it.await() }
         }
         // Silent fallback: MyAppVPN enabled but none of its mirrors answered (whitelist-only
         // mobile networks block jsDelivr/githack/GitHub) → take the zieng2 list instead, whose RU
         // mirrors usually stay reachable. Never used while the MyAppVPN list itself works.
-        val myAppVpnFailed = chains.indices.any { chains[it] == SubscriptionUrls.MYAPPVPN_CHAIN && fetched[it] == null }
+        val myAppVpnFailed = targets.indices.any {
+            (targets[it] as? FetchTarget.Builtin)?.chain == SubscriptionUrls.MYAPPVPN_CHAIN && fetched[it] == null
+        }
         val texts = if (myAppVpnFailed) fetched + fetchFirstWorking(SubscriptionUrls.FALLBACK_CHAIN) else fetched
         // If ALL sources failed → no network → throw so Worker retries with backoff
         // instead of silently reporting "0 servers updated" and waiting a full hour.
@@ -111,12 +121,8 @@ class ConfigRepository @Inject constructor(
                         .onFailure { if (it is CancellationException) throw it }
                         .getOrNull()
                 }
-                // Validate AFTER decoding (base64 subscriptions have no literal "vless://" /
-                // "hysteria2://"):
-                // accept only if it yields ≥1 server. Parsing is CPU work → Default dispatcher.
-                text?.takeIf {
-                    withContext(Dispatchers.Default) { VlessUriParser.parseSubscription(it).isNotEmpty() }
-                }
+                // Accept only if it yields ≥1 server (validated after decoding).
+                text?.takeIf { hasSupportedServers(it) }
             }
         }
         // CDN mirrors (jsDelivr, githack) can keep serving a stale copy for hours even after a
@@ -133,6 +139,36 @@ class ConfigRepository @Inject constructor(
         }
         attempts.forEach { it.cancel() }                            // stop the losers
         result
+    }
+
+    /**
+     * A body is usable if it yields ≥1 supported server. Validates AFTER decoding (base64 bodies
+     * have no literal links); CPU work → Default dispatcher. Single plug-in point for new formats:
+     * an Xray-JSON importer (what `Happ/…` UAs often get) makes this return true for such bodies
+     * — until then they count as zero servers and the UA fallback moves on.
+     */
+    private suspend fun hasSupportedServers(text: String): Boolean =
+        withContext(Dispatchers.Default) { VlessUriParser.parseSubscription(text).isNotEmpty() }
+
+    /**
+     * User-added subscription: one URL, fetched through the User-Agent fallback chain (custom UA,
+     * or remembered → MyAppVPN → v2rayNG → Happ). The UA that worked is remembered per subscription.
+     */
+    private val uaFallback = UserAgentFallback(
+        fetch = { url, ua -> fetcher.fetch(url, MyVpnService.activeSocksPort, ua) },
+        hasServers = ::hasSupportedServers,
+    )
+
+    private suspend fun fetchCustom(target: FetchTarget.Custom): String? {
+        val result = uaFallback.fetch(target.url, target.userAgent, target.workingUserAgent) ?: return null
+        if (UserAgents.sanitize(target.userAgent) == null) {
+            val remember = result.userAgent.takeUnless { UserAgents.isDefault(it) }
+            if (remember != target.workingUserAgent) {
+                runCatching { subscriptionRepository.rememberWorkingUserAgent(target.id, result.userAgent) }
+                    .onFailure { if (it is CancellationException) throw it }
+            }
+        }
+        return result.text
     }
 
     /**

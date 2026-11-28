@@ -76,6 +76,12 @@
     <string name="subs_delete_title">Delete subscription?</string>
     <string name="subs_delete_confirm">Delete</string>
     <string name="subs_cancel">Cancel</string>
+    <string name="subs_ua_toggle">Custom User-Agent</string>
+    <string name="subs_ua_auto">Automatic</string>
+    <string name="subs_ua_help">Leave empty and the app picks one itself. Set it if your provider only lets certain apps in.</string>
+    <string name="subs_ua_edit_title">Subscription User-Agent</string>
+    <string name="subs_ua_save">Save</string>
+    <string name="subs_cd_edit_ua">User-Agent for %1$s</string>
     <string name="subs_disable_last_title">Disable the last source?</string>
     <string name="subs_last_source_warning">Without sources, the server list will become empty.</string>
     <string name="subs_disable_confirm">Disable</string>

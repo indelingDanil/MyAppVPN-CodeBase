@@ -74,6 +74,12 @@
     <string name="subs_delete_title">删除订阅？</string>
     <string name="subs_delete_confirm">删除</string>
     <string name="subs_cancel">取消</string>
+    <string name="subs_ua_toggle">自定义 User-Agent</string>
+    <string name="subs_ua_auto">自动</string>
+    <string name="subs_ua_help">留空则由应用自动选择。如果服务商只允许特定客户端，请填写。</string>
+    <string name="subs_ua_edit_title">订阅的 User-Agent</string>
+    <string name="subs_ua_save">保存</string>
+    <string name="subs_cd_edit_ua">%1$s 的 User-Agent</string>
     <string name="subs_disable_last_title">停用最后一个来源？</string>
     <string name="subs_last_source_warning">没有来源时，服务器列表将为空。</string>
     <string name="subs_disable_confirm">停用</string>

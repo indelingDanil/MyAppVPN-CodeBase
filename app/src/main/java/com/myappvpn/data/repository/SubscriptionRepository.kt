@@ -1,8 +1,10 @@
 package com.myappvpn.data.repository
 
 import com.myappvpn.data.datastore.AppPreferences
+import com.myappvpn.data.model.FetchTarget
 import com.myappvpn.data.model.SubscriptionSource
 import com.myappvpn.data.remote.SubscriptionUrls
+import com.myappvpn.data.remote.UserAgents
 import com.myappvpn.util.SubscriptionUrlValidator
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -44,7 +46,8 @@ class SubscriptionRepository @Inject constructor(
     }
 
     /** Reason string on failure, or null on success. */
-    suspend fun addCustom(rawUrl: String): String? = when (val r = addCustomNamed(rawUrl, null)) {
+    suspend fun addCustom(rawUrl: String, userAgent: String? = null): String? =
+        when (val r = addCustomNamed(rawUrl, null, userAgent)) {
         AddResult.Added -> null
         AddResult.AlreadyAdded -> "Эта подписка уже добавлена"
         is AddResult.Invalid -> r.reason
@@ -53,8 +56,9 @@ class SubscriptionRepository @Inject constructor(
     /**
      * Adds an enabled custom subscription. [name] = display name (null/blank → derived from the
      * host). Same validation and URL dedupe as the manual add on the Subscriptions screen.
+     * [userAgent] = optional custom User-Agent (blank → automatic).
      */
-    suspend fun addCustomNamed(rawUrl: String, name: String?): AddResult {
+    suspend fun addCustomNamed(rawUrl: String, name: String?, userAgent: String? = null): AddResult {
         val url = rawUrl.trim()
         when (val v = SubscriptionUrlValidator.validate(url)) {
             is SubscriptionUrlValidator.Result.Invalid -> return AddResult.Invalid(v.reason)
@@ -72,6 +76,7 @@ class SubscriptionRepository @Inject constructor(
                         urls = listOf(url),
                         enabled = true,
                         isBuiltin = false,
+                        userAgent = UserAgents.sanitize(userAgent),
                     )
                 )
                 AddResult.Added
@@ -94,6 +99,25 @@ class SubscriptionRepository @Inject constructor(
         }
     }
 
+    /** Sets (or clears, when blank) the custom User-Agent of a custom subscription. */
+    suspend fun setUserAgent(id: String, userAgent: String?) = prefsMutex.withLock {
+        val ua = UserAgents.sanitize(userAgent)
+        val current = readCustom()
+        if (current.none { it.id == id && it.userAgent != ua }) return@withLock
+        writeCustom(current.map { if (it.id == id) it.copy(userAgent = ua) else it })
+    }
+
+    /**
+     * Remembers the UA that produced servers for a custom subscription (tried first next time).
+     * Our own default UA is stored as "nothing" — it is always tried first anyway. No-op if unchanged.
+     */
+    suspend fun rememberWorkingUserAgent(id: String, userAgent: String) = prefsMutex.withLock {
+        val ua = UserAgents.sanitize(userAgent)?.takeUnless { UserAgents.isDefault(it) }
+        val current = readCustom()
+        if (current.none { it.id == id && it.workingUserAgent != ua }) return@withLock
+        writeCustom(current.map { if (it.id == id) it.copy(workingUserAgent = ua) else it })
+    }
+
     /** All sources for the UI: built-ins (with current enabled state) followed by custom ones. */
     val sources: Flow<List<SubscriptionSource>> = combine(
         preferences.customSubscriptionsJson,
@@ -105,17 +129,23 @@ class SubscriptionRepository @Inject constructor(
         builtins + decodeCustom(customJson)
     }
 
-    /** Mirror chains of only the enabled sources. Custom URLs are SSRF-validated (invalid skipped). */
-    suspend fun getEnabledChains(): List<List<String>> {
+    /**
+     * Fetch targets of only the enabled sources: built-in mirror chains, then custom URLs (with
+     * their User-Agent settings). Custom URLs are SSRF-validated (invalid skipped).
+     */
+    suspend fun getEnabledTargets(): List<FetchTarget> {
         val disabledBuiltins = preferences.disabledBuiltinSources.first()
-        val builtinChains = SubscriptionUrls.BUILTIN_SOURCES
+        val builtins = SubscriptionUrls.BUILTIN_SOURCES
             .filter { it.id !in disabledBuiltins }
-            .map { it.urls }
-        val customChains = readCustom()
+            .map { FetchTarget.Builtin(it.urls) }
+        val customs = readCustom()
             .filter { it.enabled }
-            .map { it.urls }
-            .filter { chain -> chain.all { SubscriptionUrlValidator.isValid(it) } }
-        return builtinChains + customChains
+            .mapNotNull { s ->
+                val url = s.urls.singleOrNull()?.takeIf { SubscriptionUrlValidator.isValid(it) }
+                    ?: return@mapNotNull null
+                FetchTarget.Custom(s.id, url, s.userAgent, s.workingUserAgent)
+            }
+        return builtins + customs
     }
 
     // ── Custom-subs JSON storage ─────────────────────────────────────────────────
@@ -124,34 +154,49 @@ class SubscriptionRepository @Inject constructor(
         decodeCustom(preferences.customSubscriptionsJson.first())
 
     private suspend fun writeCustom(list: List<SubscriptionSource>) {
-        val arr = JSONArray()
-        list.forEach { s ->
-            arr.put(JSONObject().apply {
-                put("name", s.name)
-                put("url", s.urls.firstOrNull() ?: "")
-                put("enabled", s.enabled)
-            })
-        }
-        preferences.setCustomSubscriptionsJson(arr.toString())
+        preferences.setCustomSubscriptionsJson(encodeCustom(list))
     }
 
-    private fun decodeCustom(json: String): List<SubscriptionSource> = try {
-        val arr = JSONArray(json)
-        (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val url = o.optString("url").ifEmpty { return@mapNotNull null }
-            SubscriptionSource(
-                id = url,
-                name = o.optString("name").ifEmpty { deriveName(url) },
-                urls = listOf(url),
-                enabled = o.optBoolean("enabled", true),
-                isBuiltin = false,
-            )
-        }
-    } catch (_: Exception) {
-        emptyList()
-    }
+    internal companion object CustomJson {
+        // Optional keys added in 2.4.0. Absent in older data (→ null = automatic); older app
+        // versions simply ignore them, so the stored JSON stays compatible both ways.
+        private const val KEY_USER_AGENT = "userAgent"
+        private const val KEY_WORKING_UA = "workingUa"
 
-    private fun deriveName(url: String): String =
-        runCatching { URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: url
+        fun encodeCustom(list: List<SubscriptionSource>): String {
+            val arr = JSONArray()
+            list.forEach { s ->
+                arr.put(JSONObject().apply {
+                    put("name", s.name)
+                    put("url", s.urls.firstOrNull() ?: "")
+                    put("enabled", s.enabled)
+                    s.userAgent?.let { put(KEY_USER_AGENT, it) }
+                    s.workingUserAgent?.let { put(KEY_WORKING_UA, it) }
+                })
+            }
+            return arr.toString()
+        }
+
+        fun decodeCustom(json: String): List<SubscriptionSource> = try {
+            val arr = JSONArray(json)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val url = o.optString("url").ifEmpty { return@mapNotNull null }
+                SubscriptionSource(
+                    id = url,
+                    name = o.optString("name").ifEmpty { deriveName(url) },
+                    urls = listOf(url),
+                    enabled = o.optBoolean("enabled", true),
+                    isBuiltin = false,
+                    userAgent = UserAgents.sanitize(o.optString(KEY_USER_AGENT)),
+                    workingUserAgent = UserAgents.sanitize(o.optString(KEY_WORKING_UA)),
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        private fun deriveName(url: String): String =
+            runCatching { URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: url
+    }
 }
