@@ -131,11 +131,12 @@ class ConfigRepository @Inject constructor(
                         .map { (config, uri) -> VlessUriParser.toServerProfile(config, uri) }
                 }
             }
-            val counts = targets.indices.mapNotNull { i ->
-                val id = (targets[i] as? FetchTarget.Custom)?.id ?: return@mapNotNull null
-                val n = perText[i]?.size ?: return@mapNotNull null
-                id to SubscriptionStatus(servers = n)
-            }
+            // Counted after the country filter + de-duplication: what the subscription really added.
+            val counts = SubscriptionContribution.statuses(
+                perSource = perText,
+                customIds = targets.map { (it as? FetchTarget.Custom)?.id },
+                keep = { it.country !in BLOCKED_COUNTRIES },
+            )
             if (counts.isNotEmpty()) _subscriptionStatus.value = _subscriptionStatus.value + counts
             val newProfiles = perText.filterNotNull().flatten()
                 .filter { it.country !in BLOCKED_COUNTRIES }

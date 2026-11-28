@@ -37,6 +37,8 @@ object SubscriptionDiagnosis {
         Kind.HTTP_ERROR -> 2
         Kind.UNSUPPORTED_FORMAT -> 3
         Kind.HTML_PAGE -> 4
+        Kind.ALL_FILTERED -> 4
+        Kind.XRAY_JSON_NO_SERVERS -> 5
         Kind.ALL_INVALID -> 5
         Kind.UNSUPPORTED_PROTOCOLS -> 6
         Kind.SS_PLUGINS -> 7
@@ -51,7 +53,8 @@ object SubscriptionDiagnosis {
         if (head.startsWith("<!doctype html") || head.startsWith("<html") || head.contains("<html") ||
             (head.startsWith("<") && (head.contains("<head") || head.contains("<body")))
         ) return EmptySubscriptionReason(Kind.HTML_PAGE)
-        val lines = linkLines(t) ?: return EmptySubscriptionReason(Kind.UNSUPPORTED_FORMAT)
+        val lines = linkLines(t) ?: return if (XrayJsonImporter.looksLikeJson(t)) diagnoseJson(t)
+            else EmptySubscriptionReason(Kind.UNSUPPORTED_FORMAT)
 
         val counts = LinkedHashMap<Rejection, Int>()
         val schemes = LinkedHashSet<String>()
@@ -77,6 +80,17 @@ object SubscriptionDiagnosis {
             else -> Kind.ALL_INVALID
         }
         return EmptySubscriptionReason(kind, counts = counts, schemes = schemes.toList())
+    }
+
+    /**
+     * A JSON body without share links: an Xray-JSON subscription (Remnawave / Marzban for Happ /
+     * v2rayNG UAs) whose outbounds were all rejected → per-outbound reasons; otherwise (error JSON,
+     * sing-box…) the format is unsupported.
+     */
+    private fun diagnoseJson(t: String): EmptySubscriptionReason {
+        val r = XrayJsonImporter.rejections(t)
+        if (r.counts.isEmpty()) return EmptySubscriptionReason(Kind.UNSUPPORTED_FORMAT)
+        return EmptySubscriptionReason(Kind.XRAY_JSON_NO_SERVERS, counts = r.counts, schemes = r.protocols)
     }
 
     /**

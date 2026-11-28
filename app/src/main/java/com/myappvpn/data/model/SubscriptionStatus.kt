@@ -6,6 +6,8 @@ package com.myappvpn.data.model
  */
 data class SubscriptionStatus(
     val servers: Int,
+    /** Of [servers], how many other enabled sources already give (built-in list, other subscriptions). */
+    val alreadyListed: Int = 0,
     val empty: EmptySubscriptionReason? = null,
 )
 
@@ -27,6 +29,10 @@ data class EmptySubscriptionReason(
         EMPTY_BODY,
         /** A web page instead of a list (panel login page, block page, wrong URL…). */
         HTML_PAGE,
+        /** Xray JSON, but none of its outbounds is usable ([counts]: plaintext / other protocol / invalid). */
+        XRAY_JSON_NO_SERVERS,
+        /** Servers were found, but all are from countries the app filters out. */
+        ALL_FILTERED,
         /** Neither share links nor importable Xray JSON (Clash YAML, sing-box, error JSON…). */
         UNSUPPORTED_FORMAT,
         /** Only links of protocols we don't support (vmess://, tuic://…). */

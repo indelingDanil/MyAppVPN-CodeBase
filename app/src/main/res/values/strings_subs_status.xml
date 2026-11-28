@@ -2,6 +2,7 @@
 <resources>
     <!-- Subscriptions screen: result of the last refresh of a user-added subscription -->
     <string name="subs_status_servers">Серверов: %1$d</string>
+    <string name="subs_status_servers_dup">Серверов: %1$d (уже есть в других источниках: %2$d)</string>
     <string name="subs_status_empty">Нет серверов: %1$s</string>
     <string name="subs_added_empty">«%1$s»: 0 серверов — %2$s</string>
     <string name="subs_empty_unreachable">сервер подписки не отвечает</string>
@@ -13,6 +14,8 @@
     <string name="subs_empty_plaintext">все серверы без шифрования (Xray запрещает)</string>
     <string name="subs_empty_ss_plugin">ss-плагины не поддерживаются</string>
     <string name="subs_empty_mixed">ни один сервер не подошёл (%1$s)</string>
+    <string name="subs_empty_xray_json">Xray JSON: нет подходящих серверов (%1$s)</string>
+    <string name="subs_empty_filtered">все серверы из стран, которые приложение не использует</string>
     <string name="subs_reject_plaintext">без шифрования: %1$d</string>
     <string name="subs_reject_ss_plugin">ss-плагин: %1$d</string>
     <string name="subs_reject_protocol">другой протокол: %1$d</string>

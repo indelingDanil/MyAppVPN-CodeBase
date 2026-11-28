@@ -16,18 +16,21 @@ fun emptySubscriptionText(context: Context, r: EmptySubscriptionReason): String 
     Kind.UNSUPPORTED_PROTOCOLS -> context.getString(R.string.subs_empty_protocols, r.schemes.take(4).joinToString(", "))
     Kind.ALL_PLAINTEXT -> context.getString(R.string.subs_empty_plaintext)
     Kind.SS_PLUGINS -> context.getString(R.string.subs_empty_ss_plugin)
-    Kind.ALL_INVALID -> context.getString(
-        R.string.subs_empty_mixed,
-        r.counts.entries.joinToString(", ") { (why, n) ->
-            context.getString(
-                when (why) {
-                    Rejection.PLAINTEXT -> R.string.subs_reject_plaintext
-                    Rejection.SS_PLUGIN -> R.string.subs_reject_ss_plugin
-                    Rejection.UNSUPPORTED_PROTOCOL -> R.string.subs_reject_protocol
-                    Rejection.INVALID -> R.string.subs_reject_invalid
-                },
-                n,
-            )
-        },
-    )
+    Kind.ALL_INVALID -> context.getString(R.string.subs_empty_mixed, rejectionCounts(context, r))
+    Kind.XRAY_JSON_NO_SERVERS -> context.getString(R.string.subs_empty_xray_json, rejectionCounts(context, r))
+    Kind.ALL_FILTERED -> context.getString(R.string.subs_empty_filtered)
 }
+
+/** "unencrypted: 3, other protocol: 1". */
+private fun rejectionCounts(context: Context, r: EmptySubscriptionReason): String =
+    r.counts.entries.joinToString(", ") { (why, n) ->
+        context.getString(
+            when (why) {
+                Rejection.PLAINTEXT -> R.string.subs_reject_plaintext
+                Rejection.SS_PLUGIN -> R.string.subs_reject_ss_plugin
+                Rejection.UNSUPPORTED_PROTOCOL -> R.string.subs_reject_protocol
+                Rejection.INVALID -> R.string.subs_reject_invalid
+            },
+            n,
+        )
+    }

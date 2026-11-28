@@ -1,5 +1,6 @@
 package com.myappvpn.data.parser
 
+import com.myappvpn.data.model.EmptySubscriptionReason
 import com.myappvpn.data.model.VlessConfig
 import com.myappvpn.util.ShadowsocksMethods
 import com.myappvpn.util.XrayConfigBuilder
@@ -65,16 +66,61 @@ object XrayJsonImporter {
      * Subscription body → (config, canonical outbound JSON) per usable server. Accepts a JSON array
      * of configs (or of outbounds), one config, or one outbound. Unusable entries are skipped.
      */
-    fun parseSubscription(text: String): List<Pair<VlessConfig, String>> {
+    fun parseSubscription(text: String): List<Pair<VlessConfig, String>> =
+        rootItems(text).mapNotNull { runCatching { importItem(it) }.getOrNull() }
+
+    private fun rootItems(text: String): List<JSONObject> {
         val root = runCatching {
             JSONTokener(text.trimStart { it.isWhitespace() || it == '﻿' }).nextValue()
         }.getOrNull()
-        val items: List<JSONObject> = when (root) {
+        return when (root) {
             is JSONArray -> (0 until root.length()).mapNotNull { root.optJSONObject(it) }
             is JSONObject -> listOf(root)
             else -> emptyList()
         }
-        return items.mapNotNull { runCatching { importItem(it) }.getOrNull() }
+    }
+
+    /** Outbound protocols that are not servers (every full config has some): never counted. */
+    private val NON_SERVER_PROTOCOLS = setOf("freedom", "blackhole", "dns", "loopback")
+
+    /** Why the servers of an Xray-JSON body were rejected; see [rejections]. */
+    class Rejections(
+        val counts: Map<EmptySubscriptionReason.Rejection, Int>,
+        /** Unsupported outbound protocols seen ("wireguard", "socks"…). */
+        val protocols: List<String>,
+    )
+
+    /**
+     * Per config / outbound of [text] that [parseSubscription] would NOT import: why (plaintext
+     * VLESS / Trojan to a public address, an unsupported protocol, anything else = invalid). The
+     * same server selection as the import; usable servers are not counted. Empty counts = nothing
+     * server-like in the JSON (an error object, a sing-box / Clash config…).
+     */
+    fun rejections(text: String): Rejections {
+        val counts = LinkedHashMap<EmptySubscriptionReason.Rejection, Int>()
+        val protocols = LinkedHashSet<String>()
+        fun add(r: EmptySubscriptionReason.Rejection) { counts[r] = (counts[r] ?: 0) + 1 }
+        fun other(list: List<JSONObject>) {
+            val p = list.map { protocolOf(it) }.firstOrNull { it.isNotEmpty() && it !in NON_SERVER_PROTOCOLS } ?: return
+            protocols += p
+            add(EmptySubscriptionReason.Rejection.UNSUPPORTED_PROTOCOL)
+        }
+        fun classify(o: JSONObject, siblings: JSONArray?) {
+            var plaintext = false
+            val ok = runCatching { importOutbound(o, siblings, "") { plaintext = true } }.getOrNull() != null
+            if (!ok) add(if (plaintext) EmptySubscriptionReason.Rejection.PLAINTEXT else EmptySubscriptionReason.Rejection.INVALID)
+        }
+        for (item in rootItems(text)) {
+            val outbounds = item.optJSONArray("outbounds")
+            if (outbounds != null) {
+                val list = (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it) }
+                val proxy = selectProxy(list)
+                if (proxy != null) classify(proxy, outbounds) else other(list)
+            } else if (item.has("protocol")) {
+                if (protocolOf(item) in PROXY_PROTOCOLS) classify(item, null) else other(listOf(item))
+            }
+        }
+        return Rejections(counts, protocols.toList())
     }
 
     /** A stored canonical outbound (profile `vlessUri`) → config; re-validated. null = unusable. */
@@ -94,25 +140,36 @@ object XrayJsonImporter {
         val outbounds = item.optJSONArray("outbounds")
         if (outbounds != null) {
             val list = (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it) }
-            val proxy = list.firstOrNull { it.optString("tag") == PROXY_TAG && protocolOf(it) in PROXY_PROTOCOLS }
-                ?: list.firstOrNull { protocolOf(it) in PROXY_PROTOCOLS }
-                ?: return null
+            val proxy = selectProxy(list) ?: return null
             return importOutbound(proxy, outbounds, name)
         }
         if (item.has("protocol")) return importOutbound(item, siblings = null, name = name)
         return null
     }
 
+    /** The server of a full config: the outbound tagged "proxy", else the first proxy-protocol one. */
+    private fun selectProxy(list: List<JSONObject>): JSONObject? =
+        list.firstOrNull { it.optString("tag") == PROXY_TAG && protocolOf(it) in PROXY_PROTOCOLS }
+            ?: list.firstOrNull { protocolOf(it) in PROXY_PROTOCOLS }
+
     private fun protocolOf(o: JSONObject): String = (o.opt("protocol") as? String)?.trim()?.lowercase().orEmpty()
 
-    /** One outbound → (validated config, canonical sanitized outbound JSON); null = rejected. */
-    private fun importOutbound(o: JSONObject, siblings: JSONArray?, name: String): Pair<VlessConfig, String>? {
+    /**
+     * One outbound → (validated config, canonical sanitized outbound JSON); null = rejected.
+     * [onPlaintext] is called when the only reason is plaintext VLESS / Trojan to a public address.
+     */
+    private fun importOutbound(
+        o: JSONObject,
+        siblings: JSONArray?,
+        name: String,
+        onPlaintext: (() -> Unit)? = null,
+    ): Pair<VlessConfig, String>? {
         val protocol = protocolOf(o)
         val settings = o.optJSONObject("settings") ?: JSONObject()
         val stream = o.optJSONObject("streamSettings") ?: JSONObject()
         val (config, outbound) = when (protocol) {
             XRAY_HYSTERIA -> importHysteria(settings, stream) ?: return null
-            in PROXY_PROTOCOLS -> importStreamed(protocol, settings, stream, dialerFragments(stream, siblings))
+            in PROXY_PROTOCOLS -> importStreamed(protocol, settings, stream, dialerFragments(stream, siblings), onPlaintext)
                 ?: return null
             else -> return null
         }
@@ -130,6 +187,7 @@ object XrayJsonImporter {
         settings: JSONObject,
         stream: JSONObject,
         extraTcpMasks: List<JSONObject>,
+        onPlaintext: (() -> Unit)? = null,
     ): Pair<VlessConfig, JSONObject>? {
         val listKey = if (protocol == VlessConfig.PROTOCOL_VLESS || protocol == VlessConfig.PROTOCOL_VMESS) "vnext" else "servers"
         val ep = endpoint(settings, listKey) ?: return null
@@ -179,7 +237,12 @@ object XrayJsonImporter {
             protocol = protocol, password = password, ssMethod = ssMethod,
         )
         // Same validation as a share link — incl. plaintext VLESS/Trojan to a public address.
-        val cfg = VlessUriParser.sanitizeForXray(raw) ?: return null
+        val cfg = VlessUriParser.sanitizeForXray(raw) ?: run {
+            if (onPlaintext != null && XrayConfigBuilder.isRejectedPlaintextVless(raw) &&
+                VlessUriParser.sanitizeForXray(raw, rejectPlaintext = false) != null
+            ) onPlaintext()
+            return null
+        }
         val outbound = if (protoSettings == null) {
             XrayConfigBuilder.buildProxyOutbound(cfg)
         } else {
