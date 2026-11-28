@@ -1,5 +1,7 @@
 package com.myappvpn.domain.devreport
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URLDecoder
 
 /**
@@ -21,6 +23,7 @@ object ShareLinkSecrets {
         val hosts = LinkedHashSet<String>()
         val secrets = LinkedHashSet<String>()
         val params = LinkedHashMap<String, String>()
+        if (link.trimStart().startsWith("{")) return extractJson(link, hosts, secrets, params)
         val afterScheme = link.substringAfter("://", "").substringBefore('#')
         if (afterScheme.isEmpty()) return Extracted(hosts, secrets, params)
         val authorityAndPath = afterScheme.substringBefore('?')
@@ -46,6 +49,34 @@ object ShareLinkSecrets {
                 k in SECRET_KEYS -> if (v.length >= 4 && v != "/") secrets += v
             }
         }
+        return Extracted(hosts, secrets.filter { it.length >= 4 }.toSet(), params)
+    }
+
+    // Xray-JSON outbound keys (lowercased): servers imported from Xray-JSON subscriptions store
+    // their sanitized outbound JSON in place of a share link.
+    private val JSON_HOST_KEYS = HOST_KEYS + setOf("address")
+    private val JSON_SECRET_KEYS = SECRET_KEYS + setOf("id", "mldsa65verify", "echconfiglist", "pinnedpeercertsha256")
+
+    /** [extract] for a stored Xray outbound JSON: walks it, collecting hosts / secrets / a few params. */
+    private fun extractJson(
+        json: String,
+        hosts: MutableSet<String>,
+        secrets: MutableSet<String>,
+        params: MutableMap<String, String>,
+    ): Extracted {
+        fun walk(v: Any?, key: String) {
+            when (v) {
+                is JSONObject -> v.keys().forEach { k -> walk(v.opt(k), k.lowercase()) }
+                is JSONArray -> for (i in 0 until v.length()) walk(v.opt(i), key)
+                is String -> if (v.isNotBlank()) when (key) {
+                    in JSON_HOST_KEYS -> v.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { hosts += it }
+                    in JSON_SECRET_KEYS -> if (v.length >= 4 && v != "/") secrets += v
+                    "flow", "alpn" -> params[key] = v
+                    "fingerprint" -> params["fp"] = v
+                }
+            }
+        }
+        runCatching { walk(JSONObject(json.trim()), "") }
         return Extracted(hosts, secrets.filter { it.length >= 4 }.toSet(), params)
     }
 

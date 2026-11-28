@@ -726,9 +726,31 @@ object XrayConfigBuilder {
         return stream.optString("network").lowercase() !in FRAGMENT_SKIP_NETWORKS
     }
 
-    /** The server outbound for [config] — VLESS or Hysteria2 — tagged [tag]. */
-    private fun buildProxyOutbound(config: VlessConfig, tag: String = "proxy"): JSONObject =
-        if (config.isHysteria2) buildHysteria2Outbound(config, tag) else buildVlessOutbound(config, tag)
+    /**
+     * The server outbound for [config] — VLESS or Hysteria2 — tagged [tag]. A server imported from
+     * an Xray-JSON subscription carries its sanitized outbound in [VlessConfig.rawOutbound]: that is
+     * emitted as is, only retagged (the per-outbound features — "Обход DPI" fragment, local block
+     * rules, DNS — are applied to the whole config afterwards, exactly like for link-based servers).
+     */
+    internal fun buildProxyOutbound(config: VlessConfig, tag: String = "proxy"): JSONObject = when {
+        config.rawOutbound.isNotEmpty() -> buildRawOutbound(config, tag)
+        config.isHysteria2 -> buildHysteria2Outbound(config, tag)
+        else -> buildVlessOutbound(config, tag)
+    }
+
+    private fun buildRawOutbound(config: VlessConfig, tag: String): JSONObject {
+        // Same last guard as for links (the importer already rejects these).
+        require(!isRejectedPlaintextVless(config)) { "$PLAINTEXT_VLESS_ERROR: ${config.address}" }
+        return JSONObject(config.rawOutbound).apply { put("tag", tag) }
+    }
+
+    /**
+     * streamSettings exactly as a link-based server gets them (transport / TLS / REALITY / fm) —
+     * used by XrayJsonImporter to REGENERATE the stream of an imported outbound from its validated
+     * fields instead of trusting the provider's JSON.
+     */
+    internal fun streamSettingsFor(config: VlessConfig): JSONObject =
+        buildStreamSettings(config).also { TransportSettings.apply(it, config) }
 
     /**
      * Hysteria2 outbound for Xray v26.11.9 (infra/conf: HysteriaClientConfig, HysteriaConfig,
@@ -794,14 +816,19 @@ object XrayConfigBuilder {
      * is public. So a VLESS server without TLS/REALITY is only usable with VLESS Encryption
      * (`encryption=mlkem768x25519plus…`) or on an address Xray treats as local. True = Xray would
      * reject [config] → never build it.
-     * (Hysteria2 is always TLS.) The parser already drops such links; this is the last guard.
+     * The same check covers Trojan (Xray refuses plaintext Trojan to a public address the same way);
+     * VMess / Shadowsocks carry their own encryption and Hysteria2 is always TLS — never rejected.
+     * The parser / JSON importer already drop such servers; this is the last guard.
      */
     fun isRejectedPlaintextVless(config: VlessConfig): Boolean =
-        !config.isHysteria2 &&
+        config.protocol.lowercase() in TLS_REQUIRED_PROTOCOLS &&
             config.security.lowercase() !in setOf("tls", "reality") &&
             // VLESS Encryption (mlkem768x25519plus) is Xray's own sanctioned "no TLS" mode.
             config.encryption.ifEmpty { "none" } == "none" &&
             !isLocalIpLiteral(config.address)
+
+    /** Protocols Xray 26.11.9 validateOutboundTransportSecurity checks (VLESS, Trojan). */
+    private val TLS_REQUIRED_PROTOCOLS = setOf(VlessConfig.PROTOCOL_VLESS, "trojan")
 
     /** User-facing reason for [isRejectedPlaintextVless] servers. */
     const val PLAINTEXT_VLESS_ERROR =

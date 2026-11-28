@@ -143,9 +143,9 @@ class ConfigRepository @Inject constructor(
 
     /**
      * A body is usable if it yields ≥1 supported server. Validates AFTER decoding (base64 bodies
-     * have no literal links); CPU work → Default dispatcher. Single plug-in point for new formats:
-     * an Xray-JSON importer (what `Happ/…` UAs often get) makes this return true for such bodies
-     * — until then they count as zero servers and the UA fallback moves on.
+     * have no literal links); CPU work → Default dispatcher. Xray-JSON bodies (what `Happ/…` /
+     * `v2rayNG/…` UAs get from Remnawave / Marzban) count too — VlessUriParser.parseSubscription
+     * hands them to XrayJsonImporter — so the UA fallback stops at the UA that yields servers.
      */
     private suspend fun hasSupportedServers(text: String): Boolean =
         withContext(Dispatchers.Default) { VlessUriParser.parseSubscription(text).isNotEmpty() }

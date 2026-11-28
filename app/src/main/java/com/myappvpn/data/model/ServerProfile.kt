@@ -6,7 +6,9 @@ import androidx.room.PrimaryKey
 @Entity(tableName = "servers")
 data class ServerProfile(
     @PrimaryKey val id: String,         // VlessUriParser.stableId: md5 of normalized identity (no #name)
-    // (vlessUri below holds the raw share link of ANY supported protocol — vless:// or hysteria2://)
+    // (vlessUri below holds the raw share link of ANY supported protocol — vless:// or hysteria2:// —
+    //  or, for a server from an Xray-JSON subscription, its sanitized canonical outbound JSON "{…}";
+    //  id = md5 of that JSON. VlessUriParser.parse handles both.)
     val name: String,                   // e.g. "🇩🇪 DE #12"
     val flag: String,                   // country flag emoji
     val country: String,                // "Germany", "Russia", etc.

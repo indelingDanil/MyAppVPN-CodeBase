@@ -48,6 +48,9 @@ data class VlessConfig(
     val hyCongestion: String = "",        // `fm` quicParams.congestion: "bbr" / "reno" / "brutal" ("" = Xray default)
     val hyMaxIdleTimeout: Int = 0,        // `fm` quicParams.maxIdleTimeout, s (0 = Xray default 30)
     val hyKeepAlivePeriod: Int = 0,       // `fm` quicParams.keepAlivePeriod, s (0 = Xray default)
+    // ── Xray-JSON subscriptions (data/parser/XrayJsonImporter) ──
+    val rawOutbound: String = "",         // sanitized canonical outbound JSON, no tag ("" = link-based).
+                                          // Set → XrayConfigBuilder emits it as is, retagged.
 ) {
     val isHysteria2: Boolean get() = protocol == PROTOCOL_HYSTERIA2
 
