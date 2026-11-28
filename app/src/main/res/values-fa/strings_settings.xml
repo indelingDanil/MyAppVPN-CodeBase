@@ -30,7 +30,7 @@
     <string name="settings_about_version">نسخه</string>
     <string name="settings_about_sources">منابع سرور</string>
     <string name="settings_about_sources_value">MyAppVPN + سفارشی</string>
-    <string name="settings_about_protocol">پروتکل</string>
+    <string name="settings_about_protocol">پروتکل‌ها</string>
 
     <!-- Split tunneling -->
     <string name="split_title">تونل‌زنی تفکیکی</string>

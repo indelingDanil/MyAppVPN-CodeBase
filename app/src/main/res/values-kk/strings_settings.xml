@@ -30,7 +30,7 @@
     <string name="settings_about_version">Нұсқа</string>
     <string name="settings_about_sources">Сервер көздері</string>
     <string name="settings_about_sources_value">MyAppVPN + өзіңіздікі</string>
-    <string name="settings_about_protocol">Хаттама</string>
+    <string name="settings_about_protocol">Хаттамалар</string>
 
     <!-- Split tunneling -->
     <string name="split_title">Трафикті бөлу</string>

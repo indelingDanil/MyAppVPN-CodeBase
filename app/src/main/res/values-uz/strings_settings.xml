@@ -30,7 +30,7 @@
     <string name="settings_about_version">Versiya</string>
     <string name="settings_about_sources">Server manbalari</string>
     <string name="settings_about_sources_value">MyAppVPN + shaxsiy</string>
-    <string name="settings_about_protocol">Protokol</string>
+    <string name="settings_about_protocol">Protokollar</string>
 
     <!-- Split tunneling -->
     <string name="split_title">Tunnelni ajratish</string>

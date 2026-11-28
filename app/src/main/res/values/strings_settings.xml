@@ -30,8 +30,8 @@
     <string name="settings_about_version">Версия</string>
     <string name="settings_about_sources">Источники серверов</string>
     <string name="settings_about_sources_value">MyAppVPN + свои</string>
-    <string name="settings_about_protocol">Протокол</string>
-    <string name="settings_about_protocol_value" translatable="false">VLESS + Xray</string>
+    <string name="settings_about_protocol">Протоколы</string>
+    <string name="settings_about_protocol_value" translatable="false">VLESS, Hysteria2, Trojan, Shadowsocks, Xray JSON (Xray core)</string>
 
     <!-- Split tunneling -->
     <string name="split_title">Раздельное туннелирование</string>

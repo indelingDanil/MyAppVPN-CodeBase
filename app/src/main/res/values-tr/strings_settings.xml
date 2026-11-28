@@ -30,7 +30,7 @@
     <string name="settings_about_version">Sürüm</string>
     <string name="settings_about_sources">Sunucu kaynakları</string>
     <string name="settings_about_sources_value">MyAppVPN + özel</string>
-    <string name="settings_about_protocol">Protokol</string>
+    <string name="settings_about_protocol">Protokoller</string>
 
     <!-- Split tunneling -->
     <string name="split_title">Bölünmüş tünel</string>
