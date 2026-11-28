@@ -110,13 +110,19 @@ object TransportSettings {
         val out = JSONObject()
         src.optJSONObject("headers")?.let { h ->
             val clean = JSONObject()
-            h.keys().forEach { k -> (h.opt(k) as? String)?.let { clean.put(k, it) } }
+            h.keys().forEach { k ->
+                // Xray: `"headers" can't contain "host"` (any case) → whole config refused.
+                if (k.equals("host", ignoreCase = true)) return@forEach
+                (h.opt(k) as? String)?.let { clean.put(k, it) }
+            }
             if (clean.length() > 0) out.put("headers", clean)
         }
-        for (k in listOf("xPaddingBytes", "scMaxEachPostBytes", "scMinPostsIntervalMs", "scStreamUpServerSecs")) {
+        // xPaddingBytes with a 0 end ("0", "0-100") → "xPaddingBytes cannot be disabled" → refused.
+        range(src.opt("xPaddingBytes"))?.takeIf { rangeMin(it) > 0 }?.let { out.put("xPaddingBytes", it) }
+        for (k in listOf("scMaxEachPostBytes", "scMinPostsIntervalMs", "scStreamUpServerSecs", "uplinkChunkSize")) {
             range(src.opt(k))?.let { out.put(k, it) }
         }
-        for (k in listOf("scMaxBufferedPosts", "uplinkChunkSize")) {
+        for (k in listOf("scMaxBufferedPosts")) {
             number(src.opt(k))?.let { out.put(k, it) }
         }
         for (k in listOf("noGRPCHeader", "noSSEHeader")) {
@@ -128,6 +134,10 @@ object TransportSettings {
                 range(x.opt(k))?.let { clean.put(k, it) }
             }
             number(x.opt("hKeepAlivePeriod"))?.let { clean.put("hKeepAlivePeriod", it) }
+            // "maxConnections cannot be specified together with maxConcurrency" → keep maxConnections.
+            if (clean.has("maxConnections") && clean.has("maxConcurrency") &&
+                rangeMax(clean.get("maxConnections")) > 0 && rangeMax(clean.get("maxConcurrency")) > 0
+            ) clean.remove("maxConcurrency")
             if (clean.length() > 0) out.put("xmux", clean)
         }
         // downloadSettings (a nested streamSettings) is deliberately dropped — too easy to break.
@@ -136,11 +146,29 @@ object TransportSettings {
 
     private val RANGE = Regex("""^\d+(-\d+)?$""")
 
-    /** Xray Int32Range: a non-negative number or a "min-max" string. */
+    /** Xray Int32Range: a non-negative int32 or a "min-max" string of them. */
     private fun range(v: Any?): Any? = when (v) {
-        is Number -> v.toLong().takeIf { it >= 0 }
-        is String -> v.trim().takeIf { RANGE.matches(it) }?.let { s -> s.toLongOrNull() ?: s }
+        is Number -> v.toLong().takeIf { it in 0..Int.MAX_VALUE }
+        is String -> v.trim().takeIf { RANGE.matches(it) && rangeBounds(it) != null }
+            ?.let { s -> s.toLongOrNull() ?: s }
         else -> null
+    }
+
+    /** "a-b" / "a" → (a, b) when both fit in int32; else null. */
+    private fun rangeBounds(s: String): Pair<Long, Long>? {
+        val parts = s.split('-').map { it.toLongOrNull() ?: return null }
+        if (parts.any { it > Int.MAX_VALUE }) return null
+        return parts.first() to parts.last()
+    }
+
+    /** Lower / upper end of a value produced by [range] (Xray orders "max-min" itself). */
+    private fun rangeMin(v: Any): Long = when (v) {
+        is Number -> v.toLong()
+        else -> rangeBounds(v.toString())?.let { minOf(it.first, it.second) } ?: 0
+    }
+    private fun rangeMax(v: Any): Long = when (v) {
+        is Number -> v.toLong()
+        else -> rangeBounds(v.toString())?.let { maxOf(it.first, it.second) } ?: 0
     }
 
     /** Plain non-negative integer (accepts a numeric string). */

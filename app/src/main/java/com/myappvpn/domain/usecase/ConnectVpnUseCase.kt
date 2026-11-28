@@ -41,7 +41,10 @@ class ConnectVpnUseCase @Inject constructor(
         if (com.myappvpn.BuildConfig.DEBUG) Log.i(TAG, "Connecting (manual) to ${server.name} (${server.validationState})")
 
         val vlessConfig = VlessUriParser.parse(server.vlessUri)
-            ?: throw IllegalArgumentException("Cannot parse server URI for ${server.name}")
+            ?: throw IllegalArgumentException(
+                VlessUriParser.unsupportedReason(server.vlessUri)?.let { "${server.name}: $it" }
+                    ?: "Cannot parse server URI for ${server.name}"
+            )
 
         val hotspotSharing = preferences.hotspotSharing.first()
         val xrayJson = XrayConfigBuilder.build(vlessConfig, socksPort = TEMPLATE_SOCKS_PORT)

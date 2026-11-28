@@ -3,6 +3,7 @@ package com.myappvpn.data.parser
 import com.myappvpn.data.model.VlessConfig
 import com.myappvpn.data.model.ServerProfile
 import com.myappvpn.util.IpLiteral
+import com.myappvpn.util.XrayConfigBuilder
 import java.security.MessageDigest
 
 object VlessUriParser {
@@ -137,7 +138,18 @@ object VlessUriParser {
 
     // ── VLESS ───────────────────────────────────────────────────────────────────
 
-    private fun parseVless(uri: String): VlessConfig? = runCatching {
+    /**
+     * Why a link [parse] returns null for can't be used, when that reason is worth telling the
+     * user (manual connect / pin): currently only a plaintext VLESS server, which Xray 26.11.9
+     * refuses. null = parses fine, or not a known reason (generic "can't parse" is enough).
+     */
+    fun unsupportedReason(uri: String): String? {
+        if (parse(uri) != null) return null
+        val raw = parseVless(uri, rejectPlaintext = false) ?: return null
+        return if (XrayConfigBuilder.isRejectedPlaintextVless(raw)) XrayConfigBuilder.PLAINTEXT_VLESS_ERROR else null
+    }
+
+    private fun parseVless(uri: String, rejectPlaintext: Boolean = true): VlessConfig? = runCatching {
         if (!uri.startsWith("vless://")) return null
 
         // Split off the fragment (#name) first
@@ -192,7 +204,7 @@ object VlessUriParser {
             headerType = params["headerType"] ?: "",
             xhttpMode = params["mode"] ?: "",
             xhttpExtra = params["extra"] ?: "",
-        ).let(::sanitizeForXray)
+        ).let { sanitizeForXray(it, rejectPlaintext) }
     }.getOrNull()
 
     // Xray-core (v25+) refuses to START on removed transports / unknown flow / reality without
@@ -206,16 +218,20 @@ object VlessUriParser {
         "random", "randomized", "randomizednoalpn",
     )
 
-    private fun sanitizeForXray(c: VlessConfig): VlessConfig? {
+    private fun sanitizeForXray(c: VlessConfig, rejectPlaintext: Boolean = true): VlessConfig? {
         val transport = c.transport.lowercase()
-        val security = c.security.lowercase()
+        val security = c.security.lowercase().ifEmpty { "none" }
         if (transport !in SUPPORTED_TRANSPORTS) return null
         if (security !in SUPPORTED_SECURITY) return null
         if (c.flow !in SUPPORTED_FLOWS) return null
         if (security == "reality" && c.publicKey.isBlank()) return null
         // Unknown fingerprint is not worth losing the server over — fall back to chrome.
         val fp = c.fingerprint.lowercase().takeIf { it in KNOWN_FINGERPRINTS } ?: "chrome"
-        return c.copy(transport = transport, security = security, fingerprint = fp)
+        val out = c.copy(transport = transport, security = security, fingerprint = fp)
+        // Xray 26.11.9 refuses the WHOLE config for VLESS without TLS/REALITY (we always send
+        // encryption "none") to a public address — so such servers never enter the list / pool.
+        if (rejectPlaintext && XrayConfigBuilder.isRejectedPlaintextVless(out)) return null
+        return out
     }
 
     /**

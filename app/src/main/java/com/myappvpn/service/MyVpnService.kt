@@ -979,7 +979,7 @@ class MyVpnService : VpnService() {
 
         rewriteLocalPorts(root, ports, hotspot)
         injectProxyAuth(root)
-        // DPI bypass: VPN-server outbounds dial via a ClientHello-fragmenting freedom outbound.
+        // DPI bypass: VPN-server outbounds get a ClientHello-fragmenting finalmask.tcp "fragment".
         // Never for OpenFlux (its chain goes to the local bridge); `false` strips it (idempotent).
         XrayConfigBuilder.applyTlsFragment(root, tlsFragmentEnabled && !openFluxMode)
         // Hotspot inbounds: only real hotspot clients may use them — connections from the phone

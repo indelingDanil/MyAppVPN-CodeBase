@@ -241,7 +241,10 @@ class ConnectionController @Inject constructor(
     /** Pin [server] → Manual mode. Live hot-switches the running tunnel if needed. */
     fun pin(server: ServerProfile) = enqueue {
         if (VlessUriParser.parse(server.vlessUri) == null) {
-            throw IllegalStateException("Не удаётся разобрать конфигурацию сервера ${server.name}")
+            throw IllegalStateException(
+                VlessUriParser.unsupportedReason(server.vlessUri)?.let { "${server.name}: $it" }
+                    ?: "Не удаётся разобрать конфигурацию сервера ${server.name}"
+            )
         }
         when (leaveOpenFlux { configRepository.getServerById(server.id) != null }) {
             Leave.LEFT -> {

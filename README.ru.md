@@ -37,7 +37,7 @@
 ```
 
 - **Приложение** (`app/`) — Kotlin, Jetpack Compose, Hilt, Room, DataStore, WorkManager. Загружает подписки, разбирает ссылки `vless://`, проверяет серверы, собирает конфиг Xray и запускает `MyVpnService` (watchdog, переключение серверов, kill switch, раздельное туннелирование, раздача через точку доступа).
-- **Xray** — `libcore.so`, это Xray-core **v26.2.6**. Запускается через `ProcessBuilder` (`run -c config.json`) и поднимает SOCKS5-вход с паролем на случайном loopback-порту.
+- **Xray** — `libcore.so`, это Xray-core **v26.11.9**. Запускается через `ProcessBuilder` (`run -c config.json`) и поднимает SOCKS5-вход с паролем на случайном loopback-порту.
 - **tun2socks** — `libnetstack.so`, наша сборка **tun2socks-owner**: [tun2socks v2.6.0](https://github.com/xjasonlyu/tun2socks) (MIT) плюс **проверка владельца** каждого потока. Запускается через маленький JNI-помощник `fork()+exec()` (`app/src/main/cpp/tun_helper.cpp`), чтобы унаследовать файловый дескриптор TUN.
 - **Проверка владельца** — на каждое новое TCP-соединение / UDP-сессию tun2socks спрашивает у приложения через абстрактный Unix-сокет, какому UID принадлежит поток (`ConnectivityManager.getConnectionOwnerUid`, Android 10+). Потоки приложений вне VPN, привязавшихся к `tun0`, отбрасываются ([issue #8](https://github.com/indelingDanil/MyAppVPN/issues/8)). См. `OwnerUidServer.kt` и `tun2socks-owner/owner/`.
 - **Мост OpenFlux** — `libofbridge.so`, SOCKS5-сервер на Go (только CONNECT, loopback, авторизация), в который слинковано [ядро OpenFlux](https://github.com/p1neappleXpress/OpenFlux) **v0.17.1** (GPL-3.0). По умолчанию передаёт потоки на ваш выход по возобновляемому протоколу v2 (`openflux-bridge/PROTOCOL-v2.md`); `-transport mailru|cups|session` переключает на каналы ядра и ссылки `openflux://`. Режим `-diag` используется встроенной диагностикой подключения.
@@ -90,7 +90,7 @@ git clone https://github.com/indelingDanil/MyAppVPN-CodeBase.git
 cd MyAppVPN-CodeBase
 ```
 
-`geoip.dat` и `geosite.dat` не хранятся в git, но они обязательны: APK без них соберётся, а Xray не запустится (конфиг использует `geoip:private`). Возьмите их из архива [релиза Xray-core](https://github.com/XTLS/Xray-core/releases/tag/v26.2.6) и положите в `app/src/main/assets/xray/`. При первом запуске приложение копирует их в свою папку; конфиг Xray использует `geoip:private`.
+`geoip.dat` и `geosite.dat` не хранятся в git, но они обязательны: APK без них соберётся, а Xray не запустится (конфиг использует `geoip:private`). Возьмите их из архива [релиза Xray-core](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9) и положите в `app/src/main/assets/xray/`. При первом запуске приложение копирует их в свою папку; конфиг Xray использует `geoip:private`.
 
 ### 2. Собрать APK
 
@@ -142,9 +142,22 @@ cd openflux-bridge
 
 Оба скрипта берут самый новый NDK из `$ANDROID_HOME/ndk` (переопределяется через `ANDROID_NDK`) и учитывают `GO`, если задан. На Windows запускайте из Git Bash. Мосту нужен `-checklinkname=0`, скрипт его уже передаёт (зависимости ядра OpenFlux используют `go:linkname`).
 
-### `libcore.so` — Xray-core v26.2.6
+### `libcore.so` — Xray-core v26.11.9
 
-Xray-core без изменений, только переименован. Скрипта сборки для него в репозитории нет: возьмите Android-сборку из [релиза v26.2.6](https://github.com/XTLS/Xray-core/releases/tag/v26.2.6) или соберите `./main` из исходников Xray-core через clang из NDK под нужную архитектуру (см. раздел «One-line Compilation» в README Xray), затем скопируйте файл в `app/src/main/jniLibs/<abi>/libcore.so`.
+Xray-core без изменений, только переименован. Скрипта сборки для него в репозитории нет.
+
+- **arm64-v8a**: бинарник `xray` из `Xray-android-arm64-v8a.zip` [релиза v26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9) (сверьте SHA-256 с `.dgst`).
+- **armeabi-v7a**: 32-битной Android-сборки в релизе нет, а `linux-arm32` на Android не работает (ищет `/etc/resolv.conf`), поэтому собираем из исходников: NDK 28.2, API 26 (наш minSdk), флаги как в Android-задаче `release.yml` Xray (Git Bash):
+
+```bash
+git clone --depth 1 -b v26.11.9 https://github.com/XTLS/Xray-core.git && cd Xray-core
+export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7
+export CC="$LOCALAPPDATA/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/windows-x86_64/bin/armv7a-linux-androideabi26-clang.cmd"
+go mod download && go mod verify
+go build -o libcore.so -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=$(git rev-parse --short HEAD) -s -w -buildid= -checklinkname=0 -extldflags=-Wl,--pack-dyn-relocs=android" -v ./main
+```
+
+Готовый файл скопируйте в `app/src/main/jniLibs/<abi>/libcore.so`.
 
 ## Тесты
 
@@ -167,7 +180,7 @@ MyAppVPN — свободное ПО под **[GNU GPL v3.0](LICENSE)**. GPL —
 | [Ядро OpenFlux](https://github.com/p1neappleXpress/OpenFlux) v0.17.1 и его зависимости | GPL-3.0 (+ зависимости под MIT / BSD / Apache-2.0) | [`openflux-bridge/NOTICE`](openflux-bridge/NOTICE) |
 | pion/sctp v1.11.3, копия с патчем OpenFlux | MIT | [`openflux-bridge/third_party/sctp/LICENSE`](openflux-bridge/third_party/sctp/LICENSE) |
 | [tun2socks](https://github.com/xjasonlyu/tun2socks) v2.6.0 | MIT | [`tun2socks-owner/NOTICE`](tun2socks-owner/NOTICE), [`tun2socks-owner/LICENSE.tun2socks`](tun2socks-owner/LICENSE.tun2socks) |
-| [Xray-core](https://github.com/XTLS/Xray-core) v26.2.6 | MPL-2.0 | [`app/src/main/assets/xray/LICENSE`](app/src/main/assets/xray/LICENSE) |
+| [Xray-core](https://github.com/XTLS/Xray-core) v26.11.9 | MPL-2.0 | [`app/src/main/assets/xray/LICENSE`](app/src/main/assets/xray/LICENSE) |
 
 Android-библиотеки и их версии — в [`gradle/libs.versions.toml`](gradle/libs.versions.toml).
 

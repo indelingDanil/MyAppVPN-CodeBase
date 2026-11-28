@@ -570,33 +570,40 @@ object XrayConfigBuilder {
         }
     }
 
-    /** Tag of the helper freedom outbound that fragments the TLS ClientHello (see [applyTlsFragment]). */
-    const val TLS_FRAGMENT_TAG = "tls-fragment"
-    // Freedom "fragment" defaults: split the ClientHello into 100–200-byte TCP writes with a
-    // 10–20 ms pause between them — enough to hide the SNI from simple per-packet DPI while
-    // adding only ~50–150 ms to the handshake (a ~500-byte chrome/REALITY hello → 3–5 pieces).
+    /**
+     * Tag of the helper freedom outbound that builds for Xray 26.2.6 chained proxies through for
+     * "Обход DPI". Freedom `fragment` is deprecated in 26.11.9 (→ finalmask.tcp), so
+     * [applyTlsFragment] only strips it (and every dialerProxy pointing at it) from old configs.
+     */
+    private const val LEGACY_TLS_FRAGMENT_TAG = "tls-fragment"
+    // finalmask "fragment": split the ClientHello into 100–200-byte TCP writes with a 10–20 ms
+    // pause between them — enough to hide the SNI from simple per-packet DPI while adding only
+    // ~50–150 ms to the handshake (a ~500-byte chrome/REALITY hello → 3–5 pieces).
+    // Keys per Xray 26.11.9 FragmentMask: packets / length / delay (freedom's old `interval`).
     const val TLS_FRAGMENT_LENGTH = "100-200"
-    const val TLS_FRAGMENT_INTERVAL = "10-20"
+    const val TLS_FRAGMENT_DELAY = "10-20"
+    private const val FRAGMENT_MASK_TYPE = "fragment"
     private val FRAGMENT_PROTOCOLS = setOf("vless", "vmess", "trojan", "shadowsocks")
-    // UDP-based transports can't be dialed through a TCP freedom fragmenter.
+    // UDP-based transports: a TCP mask has nothing to split there.
     private val FRAGMENT_SKIP_NETWORKS = setOf("kcp", "mkcp", "quic", "hysteria")
 
     /**
-     * "Обход DPI": the standard Xray way of fragmenting the TLS ClientHello. Every outbound that
-     * dials a VPN server (vless/vmess/trojan/ss with TLS or REALITY, TCP-based transport) gets
-     * `streamSettings.sockopt.dialerProxy = "tls-fragment"`, and a helper freedom outbound
+     * "Обход DPI": fragment the TLS ClientHello sent to the VPN server. Every outbound that dials
+     * a VPN server (vless/vmess/trojan/ss with TLS or REALITY, TCP-based transport) gets
      *
-     *     {"tag":"tls-fragment","protocol":"freedom","settings":{"fragment":
-     *         {"packets":"tlshello","length":"100-200","interval":"10-20"}}}
+     *     "streamSettings":{"finalmask":{"tcp":[{"type":"fragment",
+     *         "settings":{"packets":"tlshello","length":"100-200","delay":"10-20"}}]}}
      *
-     * is added, so the proxy's TCP connection to the server goes out through freedom, which
-     * splits the first TLS record (the ClientHello carrying the SNI) into small pieces.
-     * direct / block / dns-out / the OpenFlux socks chain are never touched. Other sockopt
-     * fields are preserved; an outbound already using dialerProxy / proxySettings is left alone.
+     * Xray wraps that outbound's raw TCP connection, so the first TLS record (the ClientHello
+     * carrying the SNI) leaves in small pieces. No helper outbound / dialerProxy is needed, so it
+     * works per balancer member and with ws / grpc / xhttp alike. direct / block / dns-out /
+     * Hysteria2 / the OpenFlux socks chain are never touched; other finalmask entries (Hysteria2
+     * salamander / quicParams) are preserved.
      *
-     * Idempotent in both directions: [enabled] = false removes the helper and every
-     * dialerProxy pointing at it, so re-preparing an old config after the user turned the
-     * option off yields a clean config. Returns the number of outbounds routed via the fragmenter.
+     * Idempotent in both directions: [enabled] = false removes our fragment masks — and the
+     * legacy `tls-fragment` freedom outbound + dialerProxy of configs built by older versions —
+     * so re-preparing a config after the user turned the option off yields a clean config.
+     * Returns the number of outbounds that got the fragment mask.
      */
     fun applyTlsFragment(root: JSONObject, enabled: Boolean): Int {
         val outs = root.optJSONArray("outbounds") ?: return 0
@@ -604,32 +611,19 @@ object XrayConfigBuilder {
         var routed = 0
         for (i in 0 until outs.length()) {
             val o = outs.optJSONObject(i) ?: continue
-            if (o.optString("tag") == TLS_FRAGMENT_TAG) continue   // re-added below if needed
+            if (o.optString("tag") == LEGACY_TLS_FRAGMENT_TAG) continue
             val stream = o.optJSONObject("streamSettings")
-            val sockopt = stream?.optJSONObject("sockopt")
-            if (sockopt != null && sockopt.optString("dialerProxy") == TLS_FRAGMENT_TAG) {
-                sockopt.remove("dialerProxy")
-                if (sockopt.length() == 0) stream.remove("sockopt")
-            }
-            if (enabled && stream != null && wantsTlsFragment(o, stream)) {
-                val so = stream.optJSONObject("sockopt") ?: JSONObject().also { stream.put("sockopt", it) }
-                so.put("dialerProxy", TLS_FRAGMENT_TAG)
-                routed++
+            if (stream != null) {
+                stripLegacyDialerProxy(stream)
+                stripFragmentMask(stream)
+                if (enabled && wantsTlsFragment(o, stream)) {
+                    val fm = stream.optJSONObject("finalmask") ?: JSONObject().also { stream.put("finalmask", it) }
+                    val tcp = fm.optJSONArray("tcp") ?: JSONArray().also { fm.put("tcp", it) }
+                    tcp.put(fragmentMask())
+                    routed++
+                }
             }
             kept.put(o)
-        }
-        if (routed > 0) {
-            kept.put(JSONObject().apply {
-                put("tag", TLS_FRAGMENT_TAG)
-                put("protocol", "freedom")
-                put("settings", JSONObject().apply {
-                    put("fragment", JSONObject().apply {
-                        put("packets", "tlshello")
-                        put("length", TLS_FRAGMENT_LENGTH)
-                        put("interval", TLS_FRAGMENT_INTERVAL)
-                    })
-                })
-            })
         }
         root.put("outbounds", kept)
         return routed
@@ -642,13 +636,42 @@ object XrayConfigBuilder {
         return root.toString(2)
     }
 
+    private fun fragmentMask(): JSONObject = JSONObject().apply {
+        put("type", FRAGMENT_MASK_TYPE)
+        put("settings", JSONObject().apply {
+            put("packets", "tlshello")
+            put("length", TLS_FRAGMENT_LENGTH)
+            put("delay", TLS_FRAGMENT_DELAY)
+        })
+    }
+
+    private fun stripLegacyDialerProxy(stream: JSONObject) {
+        val sockopt = stream.optJSONObject("sockopt") ?: return
+        if (sockopt.optString("dialerProxy") == LEGACY_TLS_FRAGMENT_TAG) {
+            sockopt.remove("dialerProxy")
+            if (sockopt.length() == 0) stream.remove("sockopt")
+        }
+    }
+
+    /** Drops `fragment` entries from finalmask.tcp, then the emptied `tcp` array / `finalmask`. */
+    private fun stripFragmentMask(stream: JSONObject) {
+        val fm = stream.optJSONObject("finalmask") ?: return
+        fm.optJSONArray("tcp")?.let { tcp ->
+            val rest = JSONArray()
+            for (j in 0 until tcp.length()) {
+                val m = tcp.opt(j)
+                if (m is JSONObject && m.optString("type").equals(FRAGMENT_MASK_TYPE, ignoreCase = true)) continue
+                rest.put(m)
+            }
+            if (rest.length() == 0) fm.remove("tcp") else fm.put("tcp", rest)
+        }
+        if (fm.length() == 0) stream.remove("finalmask")
+    }
+
     private fun wantsTlsFragment(o: JSONObject, stream: JSONObject): Boolean {
         if (o.optString("protocol") !in FRAGMENT_PROTOCOLS) return false
-        if (o.has("proxySettings")) return false   // conflicts with sockopt.dialerProxy
         if (stream.optString("security") !in setOf("tls", "reality")) return false  // no ClientHello
-        if (stream.optString("network").lowercase() in FRAGMENT_SKIP_NETWORKS) return false
-        val existing = stream.optJSONObject("sockopt")?.optString("dialerProxy").orEmpty()
-        return existing.isEmpty()
+        return stream.optString("network").lowercase() !in FRAGMENT_SKIP_NETWORKS
     }
 
     /** The server outbound for [config] — VLESS or Hysteria2 — tagged [tag]. */
@@ -656,20 +679,23 @@ object XrayConfigBuilder {
         if (config.isHysteria2) buildHysteria2Outbound(config, tag) else buildVlessOutbound(config, tag)
 
     /**
-     * Hysteria2 outbound for Xray v26.2.6 (infra/conf: HysteriaClientConfig, HysteriaConfig,
-     * TLSConfig, FinalMask/Salamander):
+     * Hysteria2 outbound for Xray v26.11.9 (infra/conf: HysteriaClientConfig, HysteriaConfig,
+     * TLSConfig, FinalMask/Salamander/QuicParamsConfig):
      *
      *     {"tag":T,"protocol":"hysteria","settings":{"version":2,"address":H,"port":P},
      *      "streamSettings":{"network":"hysteria","security":"tls",
      *        "tlsSettings":{"serverName":SNI,"alpn":["h3"],"pinnedPeerCertSha256":"hex"?},
-     *        "hysteriaSettings":{"version":2,"auth":A,"congestion"?,"maxIdleTimeout"?,"keepAlivePeriod"?},
-     *        "finalmask":{"udp":[{"type":"salamander","settings":{"password":PW}}]}?}}
+     *        "hysteriaSettings":{"version":2,"auth":A},
+     *        "finalmask":{"udp":[{"type":"salamander","settings":{"password":PW}}]?,
+     *                     "quicParams":{"congestion"?,"maxIdleTimeout"?,"keepAlivePeriod"?}?}?}}
      *
+     * Since Xray PR #5772 HysteriaConfig only reads version / auth / udpIdleTimeout / masquerade:
+     * congestion / maxIdleTimeout / keepAlivePeriod left in hysteriaSettings are SILENTLY ignored,
+     * so they go to finalmask.quicParams (finalmask is created even without salamander).
      * Deliberately absent: flow / reality / mux / tcpSettings / sockopt (VLESS/TCP-only), the
-     * TLS-fragment dialerProxy (applyTlsFragment skips network "hysteria" and protocol "hysteria"),
-     * `allowInsecure` (26.x refuses the whole config with it after 2026-06-01), up/down bandwidth
-     * and udphop (port hopping) — not in the share links we support. 26.2.6 has no
-     * finalmask.quicParams: those knobs live in hysteriaSettings.
+     * TLS-fragment tcp mask (applyTlsFragment skips network "hysteria" and protocol "hysteria"),
+     * `allowInsecure` (removed: Xray refuses the whole config with it), up/down bandwidth and
+     * udphop (port hopping) — not in the share links we support.
      */
     private fun buildHysteria2Outbound(config: VlessConfig, tag: String): JSONObject = JSONObject().apply {
         put("tag", tag)
@@ -690,22 +716,70 @@ object XrayConfigBuilder {
             put("hysteriaSettings", JSONObject().apply {
                 put("version", 2)
                 put("auth", config.hyAuth)
+            })
+            val quicParams = JSONObject().apply {
+                // Ranges (4–120 / 2–60) are enforced by the parser — Xray refuses the config otherwise.
                 if (config.hyCongestion.isNotEmpty()) put("congestion", config.hyCongestion)
                 if (config.hyMaxIdleTimeout > 0) put("maxIdleTimeout", config.hyMaxIdleTimeout)
                 if (config.hyKeepAlivePeriod > 0) put("keepAlivePeriod", config.hyKeepAlivePeriod)
-            })
-            if (config.hyObfsPassword.isNotEmpty()) {
-                put("finalmask", JSONObject().apply {
+            }
+            val finalmask = JSONObject().apply {
+                if (config.hyObfsPassword.isNotEmpty()) {
                     put("udp", JSONArray().put(JSONObject().apply {
                         put("type", "salamander")
                         put("settings", JSONObject().apply { put("password", config.hyObfsPassword) })
                     }))
-                })
+                }
+                if (quicParams.length() > 0) put("quicParams", quicParams)
             }
+            if (finalmask.length() > 0) put("finalmask", finalmask)
         })
     }
 
+    /**
+     * Xray 26.11.9 (PR #6303, infra/conf/xray.go validateOutboundTransportSecurity) refuses the
+     * WHOLE config if a VLESS outbound has no TLS/REALITY and `encryption` "none" while its address
+     * is public. We always send encryption "none", so a plaintext VLESS server is only usable on an
+     * address Xray treats as local. True = Xray would reject [config] → never build it.
+     * (Hysteria2 is always TLS.) The parser already drops such links; this is the last guard.
+     */
+    fun isRejectedPlaintextVless(config: VlessConfig): Boolean =
+        !config.isHysteria2 &&
+            config.security.lowercase() !in setOf("tls", "reality") &&
+            !isLocalIpLiteral(config.address)
+
+    /** User-facing reason for [isRejectedPlaintextVless] servers. */
+    const val PLAINTEXT_VLESS_ERROR =
+        "Сервер без шифрования (VLESS security=none) — ядро Xray такие подключения запрещает"
+
+    /**
+     * IP literals Xray exempts from the TLS requirement: Go's net.IP IsPrivate / IsLoopback /
+     * IsLinkLocalUnicast (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, fc00::/7, ::1, fe80::/10).
+     * Private DOMAINS (".lan", "localhost", dotless…) are also exempt in Xray but deliberately not
+     * here: being narrower than Xray only drops a server, being broader would break the config.
+     */
+    internal fun isLocalIpLiteral(address: String): Boolean {
+        val host = address.trim().removePrefix("[").removeSuffix("]")
+        IpLiteral.parseIpv4(host)?.let { b ->
+            val a0 = b[0].toInt() and 0xff
+            val a1 = b[1].toInt() and 0xff
+            return a0 == 10 || a0 == 127 ||
+                (a0 == 172 && a1 in 16..31) ||
+                (a0 == 192 && a1 == 168) ||
+                (a0 == 169 && a1 == 254)
+        }
+        if (!host.contains(':')) return false
+        val b = IpLiteral.parseIpv6(host) ?: return false
+        val b0 = b[0].toInt() and 0xff
+        val b1 = b[1].toInt() and 0xff
+        if ((b0 and 0xfe) == 0xfc) return true                       // fc00::/7
+        if (b0 == 0xfe && (b1 and 0xc0) == 0x80) return true         // fe80::/10
+        return (0 until 15).all { b[it].toInt() == 0 } && b[15].toInt() == 1   // ::1
+    }
+
     private fun buildVlessOutbound(config: VlessConfig, tag: String = "proxy"): JSONObject {
+        // One such outbound makes Xray refuse the whole config (in Auto: all 50 servers).
+        require(!isRejectedPlaintextVless(config)) { "$PLAINTEXT_VLESS_ERROR: ${config.address}" }
         return JSONObject().apply {
             put("tag", tag)
             put("protocol", "vless")
@@ -756,6 +830,7 @@ object XrayConfigBuilder {
                         }
                     })
                 }
+                // Only reachable for local IP literals (see isRejectedPlaintextVless).
                 else -> put("security", "none")
             }
 

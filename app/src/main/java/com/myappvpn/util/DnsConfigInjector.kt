@@ -17,8 +17,8 @@ import org.json.JSONObject
  *     `routing.balancers`). Without it, the resolver's own plain UDP/TCP queries to :53 would match
  *     the port-53 hijack rule and loop back into `dns-out`. It also makes hostname-DoH work without
  *     local resolution: the request goes to the proxy with the domain, the exit resolves it.
- *  3. Sets `nonIPQuery: "reject"` on the `dns-out` outbound (non-A/AAAA queries get a fast REFUSED
- *     instead of a timeout).
+ *  3. Sets `rules` on the `dns-out` outbound: A/AAAA are hijacked to the resolver, every other
+ *     query type gets a fast REFUSED instead of a timeout (the former `nonIPQuery: "reject"`).
  * Idempotent: a previous dns-internal rule is removed before inserting.
  */
 object DnsConfigInjector {
@@ -97,13 +97,17 @@ object DnsConfigInjector {
         }
         routing.put("rules", newRules)
 
-        // 3. dns-out: reject non-A/AAAA queries
+        // 3. dns-out: answer A/AAAA via the resolver, REFUSED (rcode 5) for everything else.
+        //    Exact equivalent of the legacy `nonIPQuery:"reject"` (Xray infra/conf/dns_proxy.go
+        //    buildLegacyDNSPolicy), which 26.11.9 deprecates — and refuses to mix with `rules`.
         root.optJSONArray("outbounds")?.let { outs ->
             for (i in 0 until outs.length()) {
                 val o = outs.optJSONObject(i) ?: continue
                 if (o.optString("tag") == DNS_OUT_TAG) {
                     val settings = o.optJSONObject("settings") ?: JSONObject().also { o.put("settings", it) }
-                    settings.put("nonIPQuery", "reject")
+                    settings.remove("nonIPQuery")
+                    settings.remove("blockTypes")
+                    settings.put("rules", dnsOutRules())
                 }
             }
         }
@@ -130,6 +134,18 @@ object DnsConfigInjector {
         if (!a.lowercase().startsWith("https://")) return false
         val port = try { java.net.URI(a).port } catch (_: Exception) { return false }
         return port == -1 || port == 443
+    }
+
+    /** `[{"action":"hijack","qType":"1,28"},{"action":"return","rCode":5}]` (A/AAAA → resolver, rest REFUSED). */
+    internal fun dnsOutRules(): JSONArray = JSONArray().apply {
+        put(JSONObject().apply {
+            put("action", "hijack")
+            put("qType", "1,28")
+        })
+        put(JSONObject().apply {
+            put("action", "return")
+            put("rCode", 5)
+        })
     }
 
     private val PROXY_PROTOCOLS = setOf("vless", "hysteria")
