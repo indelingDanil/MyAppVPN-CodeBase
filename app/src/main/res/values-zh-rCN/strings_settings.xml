@@ -180,4 +180,11 @@
     <string name="settings_language_dialog_title">应用语言</string>
     <string name="settings_language_system">跟随系统</string>
     <string name="settings_language_cancel">取消</string>
+    <!-- Developer report (self-test) -->
+    <string name="settings_section_diagnostics">诊断</string>
+    <string name="dev_report_button">给开发者的报告</string>
+    <string name="dev_report_title">给开发者的报告</string>
+    <string name="dev_report_subtitle">约 30 秒自检：为什么通过 VPN 无法上网。不含密钥和服务器地址</string>
+    <string name="dev_report_running">正在检查…约 30 秒</string>
+    <string name="dev_report_home_button">无法上网？生成给开发者的报告</string>
 </resources>

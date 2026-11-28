@@ -182,4 +182,11 @@
     <string name="settings_language_dialog_title">Uygulama dili</string>
     <string name="settings_language_system">Sistem varsayılanı</string>
     <string name="settings_language_cancel">İptal</string>
+    <!-- Developer report (self-test) -->
+    <string name="settings_section_diagnostics">Tanılama</string>
+    <string name="dev_report_button">Geliştirici için rapor</string>
+    <string name="dev_report_title">Geliştirici için rapor</string>
+    <string name="dev_report_subtitle">~30 sn öz test: VPN üzerinden neden internet yok. Anahtar ve sunucu adresi içermez</string>
+    <string name="dev_report_running">Kontrol ediliyor… yaklaşık 30 saniye</string>
+    <string name="dev_report_home_button">İnternet yok mu? Geliştirici için rapor</string>
 </resources>

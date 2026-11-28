@@ -162,6 +162,15 @@ class MyVpnService : VpnService() {
         // TUN, so without this its traffic goes over the restricted operator network directly.
         @Volatile var activeSocksPort: Int = 0
 
+        /** Developer report: SystemClock.elapsedRealtime() when connect() brought the tunnel up; 0 = none. */
+        @Volatile var sessionStartedAt: Long = 0L
+            private set
+
+        /** Developer report: raw owner-check counters of the live TUN; null = no TUN. */
+        fun ownerCheckSnapshot(): OwnerCheckSnapshot? = liveOwnerServer?.let {
+            OwnerCheckSnapshot(it.queries.get(), it.denied.get(), it.errors.get(), it.lastDenied)
+        }
+
         // Socket-owner server of the live TUN (GitHub issue #8) — read by diagnostics.
         @Volatile private var liveOwnerServer: OwnerUidServer? = null
         // Why the owner check is off for the live TUN (Android 10 policy); null = on / no TUN.
@@ -771,6 +780,7 @@ class MyVpnService : VpnService() {
                 }
             }
             activeSocksPort = currentSocksPort   // expose for in-tunnel subscription refresh
+            sessionStartedAt = android.os.SystemClock.elapsedRealtime()
 
             // 2. Establish TUN interface with current split-tunnel settings
             tunFd = buildTun() ?: run {
@@ -2673,6 +2683,7 @@ class MyVpnService : VpnService() {
         poolReverifyJob?.cancel(); poolReverifyJob = null
         recoveryJob?.cancel(); recoveryJob = null
         activeSocksPort = 0   // stop routing app requests through a dead tunnel
+        sessionStartedAt = 0L
         unregisterNetworkCallback()
         trafficMonitor.stop()
         tun2SocksManager.stop()

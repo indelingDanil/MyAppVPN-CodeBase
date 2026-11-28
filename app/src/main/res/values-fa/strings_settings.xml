@@ -182,4 +182,11 @@
     <string name="settings_language_dialog_title">زبان برنامه</string>
     <string name="settings_language_system">پیش‌فرض سیستم</string>
     <string name="settings_language_cancel">لغو</string>
+    <!-- Developer report (self-test) -->
+    <string name="settings_section_diagnostics">عیب‌یابی</string>
+    <string name="dev_report_button">گزارش برای توسعه‌دهنده</string>
+    <string name="dev_report_title">گزارش برای توسعه‌دهنده</string>
+    <string name="dev_report_subtitle">خودآزمایی حدود ۳۰ ثانیه: چرا اینترنت از طریق VPN کار نمی‌کند. بدون کلیدها و نشانی سرورها</string>
+    <string name="dev_report_running">در حال بررسی… حدود ۳۰ ثانیه</string>
+    <string name="dev_report_home_button">اینترنت ندارید؟ گزارش برای توسعه‌دهنده</string>
 </resources>

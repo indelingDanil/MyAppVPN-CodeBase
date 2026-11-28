@@ -34,6 +34,8 @@ import com.myappvpn.ui.theme.*
 import com.myappvpn.ui.viewmodel.DnsViewModel
 import com.myappvpn.ui.viewmodel.OpenFluxViewModel
 import com.myappvpn.ui.viewmodel.SettingsViewModel
+import com.myappvpn.ui.viewmodel.DevReportViewModel
+import com.myappvpn.ui.components.DevReportDialogHost
 import com.myappvpn.util.AppLocale
 
 @Composable
@@ -46,8 +48,10 @@ fun SettingsScreen(
     /** Optional: when wired in the NavGraph, the "Раздача" section links to the setup guide. */
     onNavigateToHotspotSetup: (() -> Unit)? = null,
     onNavigateToOpenFlux: () -> Unit = {},
-    openFluxViewModel: OpenFluxViewModel = hiltViewModel()
+    openFluxViewModel: OpenFluxViewModel = hiltViewModel(),
+    devReportViewModel: DevReportViewModel = hiltViewModel()
 ) {
+    val devReportRunning by devReportViewModel.running.collectAsStateWithLifecycle()
     val openfluxEnabled by openFluxViewModel.enabled.collectAsStateWithLifecycle()
     val dnsSummary by dnsViewModel.summary.collectAsStateWithLifecycle()
     // null = still loading from DataStore → rows show a neutral placeholder instead of a Switch.
@@ -217,6 +221,18 @@ fun SettingsScreen(
             )
         }
 
+        // Diagnostics: self-test → text report for the developer (Copy / Share).
+        SettingsSection(title = stringResource(R.string.settings_section_diagnostics)) {
+            SettingsNavigateItem(
+                icon = Icons.Default.BugReport,
+                title = stringResource(R.string.dev_report_button),
+                subtitle = stringResource(
+                    if (devReportRunning) R.string.dev_report_running else R.string.dev_report_subtitle
+                ),
+                onClick = { if (!devReportRunning) devReportViewModel.run() }
+            )
+        }
+
         // About
         SettingsSection(title = stringResource(R.string.settings_section_about)) {
             SettingsInfoItem(
@@ -242,6 +258,8 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
     }
+
+    DevReportDialogHost(devReportViewModel)
 
     if (showThemeDialog) {
         ThemeDialog(

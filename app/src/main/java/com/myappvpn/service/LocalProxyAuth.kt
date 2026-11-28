@@ -56,6 +56,13 @@ object LocalProxyAuth {
         install()
     }
 
+    /** Live session SOCKS credentials (user to pass), null when no session — developer report probes. */
+    fun sessionCredentials(): Pair<String, String>? {
+        val u = sessionUser
+        val p = sessionPass
+        return if (u.isEmpty() || p.isEmpty()) null else u to p
+    }
+
     fun clearSession() {
         sessionUser = ""
         sessionPass = ""

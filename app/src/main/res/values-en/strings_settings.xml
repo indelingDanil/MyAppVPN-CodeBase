@@ -182,4 +182,11 @@
     <string name="settings_language_dialog_title">App language</string>
     <string name="settings_language_system">System default</string>
     <string name="settings_language_cancel">Cancel</string>
+    <!-- Developer report (self-test) -->
+    <string name="settings_section_diagnostics">Diagnostics</string>
+    <string name="dev_report_button">Report for the developer</string>
+    <string name="dev_report_title">Report for the developer</string>
+    <string name="dev_report_subtitle">~30 s self-test: why there\'s no internet through the VPN. No keys or server addresses</string>
+    <string name="dev_report_running">Checking… about 30 seconds</string>
+    <string name="dev_report_home_button">No internet? Report for the developer</string>
 </resources>
