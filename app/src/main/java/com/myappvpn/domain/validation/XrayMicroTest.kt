@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -60,7 +61,20 @@ class XrayMicroTest @Inject constructor(
      * [LocalProxyAuth] so the java.net SOCKS client authenticates for that port only.
      */
     suspend fun test(server: ServerProfile): MicroTestResult = withContext(Dispatchers.IO) {
-        semaphore.withPermit {
+        semaphore.withPermit { runTest(server, TEST_TIMEOUT_MS.toInt(), waitForPort = false) }
+    }
+
+    /**
+     * One micro-test without the shared [semaphore]. [httpTimeoutMs] bounds connect and read of
+     * the HEAD; with [waitForPort] the SOCKS port is polled (usually up in a few hundred ms)
+     * instead of sleeping the fixed [XRAY_STARTUP_WAIT_MS].
+     */
+    private suspend fun runTest(
+        server: ServerProfile,
+        httpTimeoutMs: Int,
+        waitForPort: Boolean,
+    ): MicroTestResult = withContext(Dispatchers.IO) {
+        run {
             val testPort = try {
                 LocalProxyAuth.pickFreeLoopbackPorts(1).first()
             } catch (e: Exception) {
@@ -98,7 +112,7 @@ class XrayMicroTest @Inject constructor(
                     } catch (_: Exception) {}
                 }.apply { isDaemon = true; start() }
 
-                delay(XRAY_STARTUP_WAIT_MS)
+                if (waitForPort) awaitPort(testPort, XRAY_STARTUP_WAIT_MS) else delay(XRAY_STARTUP_WAIT_MS)
 
                 if (!proc.isAlive) {
                     return@withContext MicroTestResult(server.id, false, errorReason = "xray_crashed")
@@ -108,8 +122,8 @@ class XrayMicroTest @Inject constructor(
                 val start = System.currentTimeMillis()
                 val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", testPort))
                 val conn = URL(TEST_URL).openConnection(proxy) as HttpURLConnection
-                conn.connectTimeout = TEST_TIMEOUT_MS.toInt()
-                conn.readTimeout = TEST_TIMEOUT_MS.toInt()
+                conn.connectTimeout = httpTimeoutMs
+                conn.readTimeout = httpTimeoutMs
                 conn.requestMethod = "HEAD"
                 conn.instanceFollowRedirects = true
 
@@ -162,7 +176,40 @@ class XrayMicroTest @Inject constructor(
      * tests keep running in the background (each cleans up its own Xray) but don't delay us.
      * Null if none succeeded.
      */
-    suspend fun firstSuccess(servers: List<ServerProfile>): MicroTestResult? {
+    suspend fun firstSuccess(servers: List<ServerProfile>): MicroTestResult? =
+        firstSuccessWith(servers) { test(it) }   // test() is itself limited by [semaphore]
+
+    /**
+     * Connect-time quick test: ALL [servers] at once (no shared semaphore — the caller keeps the
+     * list short), SOCKS port polled instead of a fixed startup sleep, [httpTimeoutMs] per HEAD,
+     * and the whole thing cut at [budgetMs]. First success wins; null if none passed in time.
+     * Tests still running at the cut are cancelled (each kills its own Xray in finally).
+     */
+    suspend fun firstSuccessQuick(
+        servers: List<ServerProfile>,
+        budgetMs: Long,
+        httpTimeoutMs: Int,
+    ): MicroTestResult? = withTimeoutOrNull(budgetMs) {
+        firstSuccessWith(servers) { runTest(it, httpTimeoutMs, waitForPort = true) }
+    }
+
+    /** Polls the loopback [port] until it accepts a connection or [maxWaitMs] passes. */
+    private suspend fun awaitPort(port: Int, maxWaitMs: Long) {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            val up = try {
+                java.net.Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 100) }
+                true
+            } catch (_: Exception) { false }
+            if (up) return
+            delay(50L)
+        }
+    }
+
+    private suspend fun firstSuccessWith(
+        servers: List<ServerProfile>,
+        runner: suspend (ServerProfile) -> MicroTestResult,
+    ): MicroTestResult? {
         if (servers.isEmpty()) return null
         val winner = kotlinx.coroutines.CompletableDeferred<MicroTestResult?>()
         val remaining = java.util.concurrent.atomic.AtomicInteger(servers.size)
@@ -170,7 +217,7 @@ class XrayMicroTest @Inject constructor(
             backgroundScope.launch {
                 try {
                     if (winner.isCompleted) return@launch
-                    val r = test(server)   // test() is itself limited by [semaphore]
+                    val r = runner(server)
                     if (r.success) winner.complete(r)
                 } catch (e: CancellationException) {
                     throw e

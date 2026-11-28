@@ -107,6 +107,9 @@ class MyVpnService : VpnService() {
         // Connect-time app-path checks (holding opMutex): no new check is started after this long;
         // the session goes CONNECTED with "checking…" and the watchdog finishes the job.
         private const val CONNECT_CHECK_BUDGET_MS = 12_000L
+        // Auto: last server that passed the connect app-path check, per physical network —
+        // pinned first (no test) on the next connect over the same network (see firstPinFast).
+        private val lastGoodPins = LastGoodPins()
         private const val OWNER_CHECK_PREFS = "owner_check"
         private const val KEY_OWNER_LOOKUP_BROKEN_FP = "lookup_broken_fingerprint"
         // Network handover during connect: how long the connect waits for the debounce / rate
@@ -858,9 +861,9 @@ class MyVpnService : VpnService() {
             if (balancerMode) {
                 pinnedTag = null
                 // balancerPoolIds already set from EXTRA_POOL_IDS (authoritative proxy-N mapping).
-                // Walk the pool and pin the first FAST-responding server (tested directly via the
-                // tunnel) — picks a fast route, not just any alive one.
-                warmUpPinFast()
+                // Pin a server we already know works at once (the app-path check below judges
+                // it); only with none known, a short parallel side test picks one.
+                firstPinFast()
             }
 
             // Running processes ≠ working internet for apps: check the apps' own path (DNS via
@@ -1855,7 +1858,7 @@ class MyVpnService : VpnService() {
             appPathTracker.record(report.result)
             val next = if (AppPathPolicy.isFailure(report.result) && retriedSame && balancerMode && !apiDisabled &&
                 alternatives < AppPathPolicy.MAX_CONNECT_ALTERNATIVES
-            ) nextAlternativeTag(tried) else null
+            ) nextConnectAlternativeTag(tried) else null
             val decision = AppPathPolicy.onConnectCheck(
                 report.result, autoMode = balancerMode, retriedSame = retriedSame,
                 alternativesTried = alternatives, hasAlternative = next != null,
@@ -1900,6 +1903,7 @@ class MyVpnService : VpnService() {
                     } else if (balancerMode && decision == AppPathPolicy.ConnectDecision.CONNECTED_NO_INTERNET) {
                         connectAppPathFailedTags = tried.toSet()
                     }
+                    if (balancerMode) rememberConnectVerdict(decision, tried, verifiedHere = alternatives == 0)
                     _appPathHealth.value = AppPathPolicy.healthFor(decision)
                     return true
                 }
@@ -1908,6 +1912,36 @@ class MyVpnService : VpnService() {
     }
 
     /** Auto: an untried candidate — the balancer's own pick first, else the next pool entry. */
+    /**
+     * Connect-time alternative: the next known-good tag from [firstPinFast] first (verified
+     * servers beat the observatory's still-cold pick), then [nextAlternativeTag].
+     */
+    private suspend fun nextConnectAlternativeTag(tried: Set<String>): String? =
+        firstPinAlternates.firstOrNull { it !in tried } ?: nextAlternativeTag(tried)
+
+    /**
+     * Auto, connect check settled: a pin that passed becomes this network's last good pin and
+     * gets its VERIFIED stamp ([verifiedHere]: not already stamped by the alternatives branch) —
+     * [firstPinFast] pins known-good servers WITHOUT stamping them, so only a real pass renews
+     * the stamp. A failed verdict drops the tried servers from this network's memory.
+     */
+    private suspend fun rememberConnectVerdict(
+        decision: AppPathPolicy.ConnectDecision,
+        tried: Set<String>,
+        verifiedHere: Boolean,
+    ) {
+        val network = currentNetworkKey()
+        when (decision) {
+            AppPathPolicy.ConnectDecision.CONNECTED_OK -> tagToServerId(pinnedTag)?.let { id ->
+                if (verifiedHere) safeDb("markVerified") { configRepository.markVerified(id) }
+                lastGoodPins.put(network, id)
+            }
+            AppPathPolicy.ConnectDecision.CONNECTED_NO_INTERNET ->
+                tried.forEach { t -> tagToServerId(t)?.let { lastGoodPins.forget(network, it) } }
+            else -> Unit
+        }
+    }
+
     private suspend fun nextAlternativeTag(tried: Set<String>): String? {
         val (_, selects) = balancerInfo()
         if (selects != null && selects !in tried) return selects
@@ -2898,6 +2932,68 @@ class MyVpnService : VpnService() {
         pinBestAlive()   // nothing passed the side-test → let the balancer choose
     }
 
+    /** Known-good tags [firstPinFast] did not pin — tried first as connect-time alternatives. */
+    private var firstPinAlternates: List<String> = emptyList()
+
+    /**
+     * Connect-time first pin (Auto connect / switch to Auto) — see [FirstPinPolicy]. The old path
+     * ([warmUpPinFast]) micro-tested the top 12 by ping, 4 at a time × 8 s timeouts, and only then
+     * fell back to the observatory: ~29 s when those 12 were blocked on the user's network.
+     *  1. known-good server (last app-path pass on this network / fresh VERIFIED stamp) → `bo` at
+     *     once, NO test and NO new stamp: the app-path check that follows is the verdict, and its
+     *     alternatives walk the other known-good servers first;
+     *  2. none known → [FirstPinPolicy.QUICK_TEST_K] pool members tested in parallel, cut at
+     *     [FirstPinPolicy.QUICK_TEST_BUDGET_MS], first success pinned;
+     *  3. nothing → the balancer's own pick (observatory) if it has one.
+     * The observatory keeps probing in the background; the watchdog moves the pin only when the
+     * current one fails (sticky pin — no flapping to a merely faster server).
+     */
+    private suspend fun firstPinFast() {
+        firstPinAlternates = emptyList()
+        if (apiDisabled || balancerPoolIds.isEmpty()) return
+        val t0 = nowMs()
+        val byId = (safeDb("servers") { configRepository.servers.first() } ?: emptyList()).associateBy { it.id }
+        val lastGood = lastGoodPins.get(currentNetworkKey())
+        val known = FirstPinPolicy.knownGood(balancerPoolIds, byId, lastGood)
+        val first = known.firstOrNull()
+        if (first != null) {
+            val tag = "proxy-$first"
+            // Xray was just (re)started: give the API socket one short retry, as the handover does.
+            if (pinBalancer(tag) || run { delay(300L); pinBalancer(tag) }) {
+                pinnedTag = tag
+                connectedServerForTag(tag)?.let { _connectedServer.value = it }
+                firstPinAlternates = known.drop(1).map { "proxy-$it" }
+                val id = balancerPoolIds[first]
+                val why = if (id == lastGood) "last good on this network" else {
+                    val ageMin = byId[id]?.verifiedAt?.let { (System.currentTimeMillis() - it) / 60_000L }
+                    "verified ${ageMin ?: "?"} min ago"
+                }
+                Log.i(TAG, "Warm-up: pinned KNOWN-GOOD $tag ($why, server=$id) in ${nowMs() - t0} ms " +
+                    "— app-path check decides (${firstPinAlternates.size} more known-good)")
+                return
+            }
+            Log.w(TAG, "Warm-up: pin to known-good $tag failed — testing candidates instead")
+        }
+        val quick = FirstPinPolicy.quickTestCandidates(balancerPoolIds, byId, exclude = known.toSet())
+            .mapNotNull { byId[balancerPoolIds[it]] }
+        val best = xrayMicroTest.firstSuccessQuick(
+            quick, FirstPinPolicy.QUICK_TEST_BUDGET_MS, FirstPinPolicy.QUICK_TEST_HTTP_TIMEOUT_MS,
+        )
+        if (best != null) {
+            val idx = balancerPoolIds.indexOf(best.serverId)
+            if (idx >= 0 && pinBalancer("proxy-$idx")) {
+                recordPin("proxy-$idx")   // a real side test passed → VERIFIED stamp is earned
+                Log.i(TAG, "Warm-up: pinned FASTEST proxy-$idx (${best.latencyMs}ms, server=${best.serverId}, " +
+                    "quick test of ${quick.size} in ${nowMs() - t0} ms)")
+                return
+            }
+        }
+        if (!pinBestAlive()) {
+            Log.i(TAG, "Warm-up: no pin after ${nowMs() - t0} ms (quick test of ${quick.size} found none, " +
+                "observatory has no pick yet) — the balancer routes, the app-path check decides")
+        }
+    }
+
     // ── Balancer recovery ───────────────────────────────────────────────────────
 
     /**
@@ -3254,7 +3350,7 @@ class MyVpnService : VpnService() {
             _vpnState.value = VpnState.CONNECTED
             updateNotification(name, VpnState.CONNECTED)
             publishHotspotInfo()
-            warmUpPinFast()
+            firstPinFast()
             connectedServerForTag(pinnedTag)?.let { _connectedServer.value = it }
             if (BuildConfig.DEBUG) Log.i(TAG, "Hot-switched to Auto (pinned=$pinnedTag)")
             beginAppPathVerification()
