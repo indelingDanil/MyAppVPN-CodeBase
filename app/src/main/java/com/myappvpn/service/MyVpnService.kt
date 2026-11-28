@@ -95,6 +95,12 @@ class MyVpnService : VpnService() {
         private const val OPENFLUX_CARRIER_CONNECT_WAIT_MS = 20_000L
         // Sticky balancer: only re-check the active route's Telegram reachability this often.
         private const val BALANCER_PROBE_INTERVAL_MS = 5 * 60_000L
+        // Network handover during connect: how long the connect waits for the debounce / rate
+        // limit before restarting Xray, how often a check may be cut short by a handover before
+        // the connect goes on unverified, and the longest pause for the new network to settle.
+        private const val HANDOVER_CONNECT_WAIT_MS = 8_000L
+        private const val HANDOVER_MAX_CONNECT_RETRIES = 4
+        private const val HANDOVER_SETTLE_WAIT_MS = 5_000L
         // "Too slow / dead" = couldn't FULLY load Telegram within this budget (one probe).
         private const val TELEGRAM_PROBE_TIMEOUT_MS = 18_000
         // OpenFlux connect: wait this long for the exit's first OFSTATUS before going CONNECTED.
@@ -280,6 +286,13 @@ class MyVpnService : VpnService() {
     // Set when the default network changes (Wi-Fi ↔ mobile); the watchdog consumes it and resets
     // its failure streak so a handover isn't treated as a server failure.
     @Volatile private var networkSwitched = false
+    // Handover handling: which network the running Xray uses, debounce / rate limit of the
+    // restart that drops connections stuck on the old network, "a check overlapped a handover".
+    private val handover = NetworkHandoverPolicy()
+    // Bumped on every default-network change / loss: a running connect-time check gives up on it.
+    private val networkChanges = MutableStateFlow(0L)
+    // Debounced restart of Xray (+ OpenFlux bridge) after a handover (see scheduleHandoverRestart).
+    private var handoverJob: Job? = null
     // Always-on / system-restart connect that is resolving the stored mode (main thread only).
     private var alwaysOnJob: Job? = null
     @Volatile private var lastUncaughtBlackholeAt = 0L
@@ -708,6 +721,7 @@ class MyVpnService : VpnService() {
         // Leftovers of a previous session (e.g. BLOCKED kill-switch TUN, ERROR) — release them
         // so we never overwrite (leak) a live TUN fd / processes.
         if (tunFd != null || xrayManager.isRunning || openFluxManager.isRunning) cleanupProcesses()
+        handover.reset()
         // A refusal reason of the previous OpenFlux session is kept past its teardown for the
         // UI — a new connect (any mode) starts clean.
         _openFluxStatus.value = null
@@ -837,7 +851,10 @@ class MyVpnService : VpnService() {
             // Auto tries other servers on failure; manual connects with a warning.
             appPathTracker = AppPathTracker()
             if (openFluxMode) _appPathHealth.value = AppPathHealth.UNKNOWN
-            else verifyAppPathOnConnectLocked()
+            else if (!verifyAppPathOnConnectLocked()) {
+                failConnect("Xray restart after a network change failed")
+                return
+            }
 
             _vpnState.value = VpnState.CONNECTED
             _connectedServer.value = if (openFluxMode) {
@@ -1366,20 +1383,34 @@ class MyVpnService : VpnService() {
         lastDefaultNetwork = null
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                val prev = lastDefaultNetwork
-                lastDefaultNetwork = network
-                if (prev != null && prev != network) {
-                    Log.i(TAG, "Default network changed — handover")
-                    networkSwitched = true
+                // Our app is outside the TUN, so this should never be a VPN — but a VPN network
+                // must never become our underlying network nor count as a handover.
+                val caps = try { cm.getNetworkCapabilities(network) } catch (_: Exception) { null }
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                    Log.d(TAG, "Default network callback reported a VPN network — ignored")
+                    return
                 }
+                lastDefaultNetwork = network
                 try { setUnderlyingNetworks(arrayOf(network)) } catch (e: Exception) {
                     Log.w(TAG, "setUnderlyingNetworks failed: ${e.message}")
+                }
+                // Only a different Network counts (onAvailable isn't called for capabilities /
+                // LinkProperties churn of the same one).
+                if (handover.onNetworkAvailable(network.networkHandle, nowMs())) {
+                    Log.i(TAG, "Default network changed — handover (now ${transportName(caps)})")
+                    networkSwitched = true
+                    networkChanges.update { it + 1 }
+                    scheduleHandoverRestart()
                 }
             }
 
             override fun onLost(network: Network) {
                 if (lastDefaultNetwork == network) {
                     try { setUnderlyingNetworks(null) } catch (_: Exception) {}
+                }
+                if (handover.onNetworkLost(network.networkHandle, nowMs())) {
+                    Log.i(TAG, "Default network lost — waiting for the next one")
+                    networkChanges.update { it + 1 }
                 }
             }
         }
@@ -1392,6 +1423,7 @@ class MyVpnService : VpnService() {
     }
 
     private fun unregisterNetworkCallback() {
+        synchronized(handoverLock) { handoverJob?.cancel(); handoverJob = null }
         val cb = networkCallback ?: return
         networkCallback = null
         lastDefaultNetwork = null
@@ -1399,6 +1431,162 @@ class MyVpnService : VpnService() {
         try {
             getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
         } catch (_: Exception) {}
+    }
+
+    // ── Default-network handover ───────────────────────────────────────────────
+
+    private val handoverLock = Any()
+
+    private fun nowMs(): Long = android.os.SystemClock.elapsedRealtime()
+
+    private fun transportName(caps: NetworkCapabilities?): String = when {
+        caps == null -> "unknown"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+        else -> "other"
+    }
+
+    /** Handle of the current physical default network (never the VPN), or null if none. */
+    private fun currentNetworkKey(): Long? {
+        lastDefaultNetwork?.let { return it.networkHandle }
+        return try {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return null
+            val net = cm.activeNetwork ?: return null
+            val vpn = cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            if (vpn) null else net.networkHandle
+        } catch (_: Exception) { null }
+    }
+
+    /**
+     * Debounced, rate-limited restart after a default-network change (see [NetworkHandoverPolicy]).
+     * One worker per burst of changes:
+     *  - CONNECTING: the connect (holds opMutex) handles it itself — its app-path check gives up
+     *    on the change and [applyHandoverLocked] restarts Xray before re-checking; this worker
+     *    waits for the connect to finish and then only acts if the connect didn't.
+     *  - CONNECTED: preempt the watchdog, restart Xray (OpenFlux: bridge + Xray) under opMutex,
+     *    re-pin the same server (it isn't at fault) and re-verify the app path.
+     *  - BLOCKED: nothing — the blackhole Xray has no upstream sockets, and every recovery
+     *    attempt starts a fresh Xray on the current network.
+     */
+    private fun scheduleHandoverRestart() = synchronized(handoverLock) {
+        if (handoverJob?.isActive == true) return@synchronized   // the running worker re-reads the policy
+        handoverJob = serviceScope.launch {
+            while (isActive) {
+                when (val d = handover.decide(nowMs())) {
+                    NetworkHandoverPolicy.Decision.None -> return@launch
+                    is NetworkHandoverPolicy.Decision.Wait -> delay(d.ms)
+                    NetworkHandoverPolicy.Decision.Restart -> when (_vpnState.value) {
+                        VpnState.CONNECTING -> _vpnState.first { it != VpnState.CONNECTING }
+                        VpnState.CONNECTED -> {
+                            // Probes run outside the lock and would fail on the stale route —
+                            // stop the watchdog first (cancellation makes a lock holder release it).
+                            watchdogJob?.cancel()
+                            val done = opMutex.withLock {
+                                if (_vpnState.value != VpnState.CONNECTED || tunFd == null) return@withLock true
+                                if (handover.decide(nowMs()) != NetworkHandoverPolicy.Decision.Restart) {
+                                    // Someone (a switch) restarted Xray meanwhile, or rate-limited.
+                                    resumeMonitoringLocked()
+                                    return@withLock handover.decide(nowMs()) == NetworkHandoverPolicy.Decision.None
+                                }
+                                if (!restartForHandoverLocked()) {
+                                    enterBlackhole("xray restart after network change failed")
+                                    return@withLock true
+                                }
+                                beginAppPathVerification()
+                                startWatchdog()
+                                true
+                            }
+                            if (done) return@launch
+                        }
+                        else -> return@launch
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Restart Xray (OpenFlux: bridge + Xray) with the session's config so connections stuck on
+     * the old network are dropped; TUN + tun2socks stay. Auto: re-pin the SAME server — the
+     * network changed, not the server. Caller holds opMutex. false = the restart failed.
+     */
+    private suspend fun restartForHandoverLocked(): Boolean {
+        val prevPin = pinnedTag
+        Log.i(TAG, "Network handover — restarting ${if (openFluxMode) "OpenFlux bridge + Xray" else "Xray"} " +
+            "to drop connections on the old network")
+        val ok = if (openFluxMode) {
+            if (openFluxManager.captchaUrl.value != null) {
+                // A carrier waits for the user's browser check — a bridge restart would lose it.
+                // Xray alone (DNS, direct sockets) is cheap; the bridge re-dials its upstream itself.
+                restartXray()
+            } else {
+                recoverOpenFluxLocked().also { if (it) publishHotspotInfo() }
+            }
+        } else {
+            restartXray()
+        }
+        if (!ok) return false
+        if (balancerMode) {
+            pinnedTag = null   // restart drops the balancer override
+            val repinned = prevPin != null && (pinBalancer(prevPin) || run { delay(500L); pinBalancer(prevPin) })
+            if (repinned) {
+                pinnedTag = prevPin
+                Log.i(TAG, "Handover: kept the pin on $prevPin")
+            } else {
+                warmUpPinFast()
+            }
+            connectedServerForTag(pinnedTag)?.let { _connectedServer.value = it }
+        }
+        return true
+    }
+
+    /**
+     * Connect-time (caller holds opMutex): if the default network changed under the running
+     * Xray, wait out the debounce / rate limit (bounded) and restart it. Returns null if nothing
+     * was needed, true after a restart, false if the restart failed.
+     */
+    private suspend fun applyHandoverLocked(): Boolean? {
+        val deadline = nowMs() + HANDOVER_CONNECT_WAIT_MS
+        while (true) {
+            when (val d = handover.decide(nowMs())) {
+                NetworkHandoverPolicy.Decision.None -> return null
+                is NetworkHandoverPolicy.Decision.Wait -> {
+                    val left = deadline - nowMs()
+                    if (left <= 0) return null
+                    delay(minOf(d.ms, left))
+                }
+                NetworkHandoverPolicy.Decision.Restart -> return restartForHandoverLocked()
+            }
+        }
+    }
+
+    /** Result of a connect-time app-path check that may be cut short by a handover. */
+    private sealed class ConnectCheck {
+        data class Done(val report: AppPathReport?) : ConnectCheck()
+        object Interrupted : ConnectCheck()
+    }
+
+    /**
+     * [runAppPathCheck], abandoned as soon as the default network changes (its answer would
+     * only describe the dying network). A finished check that overlapped a handover window is
+     * reported as [ConnectCheck.Interrupted] too.
+     */
+    private suspend fun runAppPathCheckUnlessHandover(): ConnectCheck {
+        val seen = networkChanges.value
+        val startedAt = nowMs()
+        val result = coroutineScope {
+            val probe = async { ConnectCheck.Done(runAppPathCheck()) }
+            val change = async { networkChanges.first { it != seen }; ConnectCheck.Interrupted }
+            kotlinx.coroutines.selects.select<ConnectCheck> {
+                probe.onAwait { it }
+                change.onAwait { it }
+            }.also { probe.cancel(); change.cancel() }
+        }
+        if (result is ConnectCheck.Done && result.report != null &&
+            AppPathPolicy.isFailure(result.report.result) && handover.unsettledSince(startedAt, nowMs())
+        ) return ConnectCheck.Interrupted
+        return result
     }
 
     // ── Split tunnel hot-reload ────────────────────────────────────────────────
@@ -1500,23 +1688,73 @@ class MyVpnService : VpnService() {
     }
 
     /**
+     * Watchdog flavour of [runAppPathCheck]: a failure that overlapped a default-network handover
+     * is retried once after the new network settled, and dropped (null = "no verdict") if it
+     * overlaps again — never counted against the server.
+     */
+    private suspend fun runAppPathCheckSettled(): AppPathReport? {
+        repeat(2) { attempt ->
+            val started = nowMs()
+            val r = runAppPathCheck()
+            if (r == null || !AppPathPolicy.isFailure(r.result) || !handover.unsettledSince(started, nowMs())) return r
+            Log.i(TAG, "App path: failure overlapped a network handover — not counted")
+            if (attempt == 0) delay(handover.settleRemainingMs(nowMs()).coerceIn(1_000L, HANDOVER_SETTLE_WAIT_MS))
+        }
+        return null
+    }
+
+    /**
      * Initial connect (state CONNECTING, caller holds opMutex): check the app path and decide via
      * [AppPathPolicy.onConnectCheck] — retry the same server once, in Auto re-pin up to
      * [AppPathPolicy.MAX_CONNECT_ALTERNATIVES] other servers, and finally publish the health the
      * session goes CONNECTED with. Never blocks the connect for good: an unavailable check falls
      * back to the old behaviour (UNKNOWN health, plain "connected").
+     *
+     * Default-network handover: a check running when the network changes is abandoned, and a
+     * failed one that overlapped the handover window doesn't count — Xray is restarted on the
+     * new network ([applyHandoverLocked], same pin) and the check runs again. No server is marked
+     * failed or re-pinned for it. Returns false only if that restart failed (connect fails).
      */
-    private suspend fun verifyAppPathOnConnectLocked() {
+    private suspend fun verifyAppPathOnConnectLocked(): Boolean {
         appPathTracker.restart(AppPathHealth.CHECKING)
         _appPathHealth.value = AppPathHealth.CHECKING
         var retriedSame = false
         var alternatives = 0
+        var handoverRetries = 0
         val tried = HashSet<String>().apply { pinnedTag?.let { add(it) } }
         while (true) {
-            val report = runAppPathCheck()
+            when (applyHandoverLocked()) {
+                false -> return false
+                true -> {
+                    // Fresh Xray on the new network: start the check over on the same server.
+                    retriedSame = false
+                    appPathTracker.restart(AppPathHealth.CHECKING)
+                    _appPathHealth.value = AppPathHealth.CHECKING
+                }
+                null -> Unit
+            }
+            val report = when (val check = runAppPathCheckUnlessHandover()) {
+                is ConnectCheck.Done -> check.report
+                ConnectCheck.Interrupted -> {
+                    if (++handoverRetries > HANDOVER_MAX_CONNECT_RETRIES) {
+                        // The network keeps changing: go CONNECTED unverified rather than blame
+                        // servers; the watchdog re-checks once things settle.
+                        Log.w(TAG, "App path: network keeps changing — connecting unverified")
+                        _appPathHealth.value = AppPathHealth.UNKNOWN
+                        return true
+                    }
+                    Log.i(TAG, "App path check overlapped a network handover — re-checking after it")
+                    // Restart pending → the loop top does it (after the debounce). Otherwise give
+                    // the new network a moment before the next check.
+                    if (handover.decide(nowMs()) == NetworkHandoverPolicy.Decision.None) {
+                        delay(handover.settleRemainingMs(nowMs()).coerceIn(500L, HANDOVER_SETTLE_WAIT_MS))
+                    }
+                    continue
+                }
+            }
             if (report == null) {
                 _appPathHealth.value = AppPathHealth.UNKNOWN
-                return
+                return true
             }
             appPathTracker.record(report.result)
             val next = if (AppPathPolicy.isFailure(report.result) && retriedSame && balancerMode && !apiDisabled &&
@@ -1540,7 +1778,7 @@ class MyVpnService : VpnService() {
                     if (!pinBalancer(tag)) {
                         Log.w(TAG, "App path: re-pin to $tag failed")
                         _appPathHealth.value = AppPathHealth.NO_INTERNET
-                        return
+                        return true
                     }
                     recordPin(tag)
                     Log.i(TAG, "App path failed — re-pinned to $tag (server=${tagToServerId(tag)})")
@@ -1550,7 +1788,7 @@ class MyVpnService : VpnService() {
                 }
                 else -> {
                     _appPathHealth.value = AppPathPolicy.healthFor(decision)
-                    return
+                    return true
                 }
             }
         }
@@ -1605,11 +1843,12 @@ class MyVpnService : VpnService() {
             val verifyFirst = verifyAppPathOnWatchdogStart
             verifyAppPathOnWatchdogStart = false
             if (verifyFirst) {
-                delay(1_500L)
-                var r = runAppPathCheck()
+                // After a handover restart: let the new network settle first.
+                delay(maxOf(1_500L, handover.settleRemainingMs(nowMs())))
+                var r = runAppPathCheckSettled()
                 if (r != null && appPathTracker.record(r.result)) {
                     delay(1_500L)
-                    r = runAppPathCheck()
+                    r = runAppPathCheckSettled()
                     if (r != null) appPathTracker.record(r.result)
                 }
                 if (stillCurrent()) {
@@ -1714,13 +1953,17 @@ class MyVpnService : VpnService() {
                     continue
                 }
 
+                // Probes of this tick that fail around a default-network change say nothing about
+                // the server (stale sockets on the old network) — see the handover guards below.
+                val tickStart = nowMs()
                 // High XRay error rate = VLESS tunnel broken → treat as failure without HTTP probe
-                val xrayErrorsHigh = xrayManager.errorRate > 10
+                // (unless a handover just happened: connections dying on the old network log errors).
+                val xrayErrorsHigh = xrayManager.errorRate > 10 && !handover.unsettledSince(tickStart, tickStart)
 
                 // The apps' own path (DNS via 172.19.0.2:53 → dns-out, TLS to the answer). Cheap
                 // (one DNS query + one handshake), every tick. Our other probes hand the exit a
                 // DOMAIN and would stay green while every app fails on DNS.
-                val appPath = if (xrayErrorsHigh) null else runAppPathCheck()
+                val appPath = if (xrayErrorsHigh) null else runAppPathCheckSettled()
                 val appPathFailed = appPath != null && appPathTracker.record(appPath.result)
                 if (!stillCurrent()) break
                 if (appPath != null) _appPathHealth.value = appPathTracker.health
@@ -1744,13 +1987,18 @@ class MyVpnService : VpnService() {
                         // One immediate confirm re-probe so a single transient blip doesn't churn.
                         if (appPathBad) {
                             delay(1_500L)
-                            val again = runAppPathCheck()
+                            val again = runAppPathCheckSettled()
                             appPathBad = again != null && appPathTracker.record(again.result)
                             if (again != null && stillCurrent()) _appPathHealth.value = appPathTracker.health
                         }
                         ok = !appPathBad && withContext(Dispatchers.IO) { isTelegramReachableViaSocks(currentSocksPort) }
                     }
                     if (!stillCurrent()) break
+                    if (!ok && handover.unsettledSince(tickStart, nowMs())) {
+                        Log.i(TAG, "Balancer: check failed around a network handover — not counted")
+                        lastTgProbeAt = 0L   // probe again on the next tick
+                        continue
+                    }
 
                     if (ok) {
                         failStreak = 0   // pinned route works → stay (sticky)
@@ -1799,13 +2047,16 @@ class MyVpnService : VpnService() {
                             // before trusting it (probes run outside the lock). Only a confirmed
                             // route enters the 24h pool.
                             delay(2_000L)
-                            val ap = runAppPathCheck()
+                            val confirmStart = nowMs()
+                            val ap = runAppPathCheckSettled()
                             val apBad = ap != null && appPathTracker.record(ap.result)
                             if (stillCurrent()) _appPathHealth.value = if (ap == null) AppPathHealth.UNKNOWN else appPathTracker.health
                             val confirmed = !apBad &&
                                 withContext(Dispatchers.IO) { isTelegramReachableViaSocks(currentSocksPort) }
                             val sid = tagToServerId(repinned)
-                            if (confirmed) {
+                            if (!confirmed && handover.unsettledSince(confirmStart, nowMs())) {
+                                Log.i(TAG, "Balancer re-pin to $repinned: confirm overlapped a network handover — not counted")
+                            } else if (confirmed) {
                                 sid?.let { safeDb("markVerified") { configRepository.markVerified(it) } }
                                 Log.i(TAG, "Balancer re-pin to $repinned confirmed working")
                                 failStreak = 0
@@ -1846,6 +2097,10 @@ class MyVpnService : VpnService() {
                         isInternetReachableViaSocks(currentSocksPort)
                     }
                     if (!stillCurrent()) break
+                    if ((!internetOk || appPathFailed) && handover.unsettledSince(tickStart, nowMs())) {
+                        Log.i(TAG, "Health check failed around a network handover — not counted")
+                        continue
+                    }
 
                     if (!internetOk || appPathFailed) {
                         failStreak++
@@ -2030,6 +2285,7 @@ class MyVpnService : VpnService() {
 
                 // Carrier channels say "error" when the carrier stays disconnected for a minute:
                 // a failed check without probing (→ the usual one-shot restart, then kill-switch).
+                val tickStart = nowMs()
                 val internetOk = if (bridgeState == "error" && openFlux?.direct == false) {
                     false
                 } else withContext(Dispatchers.IO) { isInternetReachableViaSocks(currentSocksPort) }
@@ -2037,6 +2293,10 @@ class MyVpnService : VpnService() {
                 if (internetOk) {
                     failStreak = 0
                     restartUsed = false
+                    continue
+                }
+                if (handover.unsettledSince(tickStart, nowMs())) {
+                    Log.i(TAG, "OpenFlux health check failed around a network handover — not counted")
                     continue
                 }
 
@@ -2091,8 +2351,11 @@ class MyVpnService : VpnService() {
                 for (s in pool) {
                     if (!isActive || _vpnState.value != VpnState.CONNECTED) break
                     delay(20_000L)   // slow pace — don't drain battery/data
+                    val testStart = nowMs()
                     val ok = withContext(Dispatchers.IO) { xrayMicroTest.test(s).success }
-                    if (!ok) {
+                    if (!ok && handover.unsettledSince(testStart, nowMs())) {
+                        Log.i(TAG, "Pool re-verify: ${s.name} test overlapped a network handover — not counted")
+                    } else if (!ok) {
                         safeDb("markFailed") { configRepository.markFailed(s.id) }
                         Log.i(TAG, "Pool re-verify: ${s.name} no longer working — removed from 24h pool")
                     }
@@ -2439,6 +2702,15 @@ class MyVpnService : VpnService() {
      * own leastLoad choice without pinning, and the API stays off for this service instance.
      */
     private suspend fun startXray(prepared: String): Boolean {
+        // Remember the network the fresh process (and its sockets) lives on — a later default-
+        // network change then knows whether a restart is due (see NetworkHandoverPolicy).
+        val network = currentNetworkKey()
+        val ok = startXrayWithFallbacks(prepared)
+        if (ok) handover.onXrayStarted(network, nowMs())
+        return ok
+    }
+
+    private suspend fun startXrayWithFallbacks(prepared: String): Boolean {
         if (startXrayInner(prepared)) return true
         val current = lastTriedConfig ?: prepared   // incl. any pruned bad outbounds
         if (apiDisabled || !hasApi(current)) return false
@@ -2902,6 +3174,7 @@ class MyVpnService : VpnService() {
         alwaysOnJob?.cancel()
         switchParent.cancelChildren()
         watchdogJob?.cancel()
+        synchronized(handoverLock) { handoverJob?.cancel() }
         recoveryJob?.cancel()
         splitTunnelObserverJob?.cancel()
         dnsObserverJob?.cancel()
