@@ -28,6 +28,16 @@ object ShareLinkSecrets {
         if (afterScheme.isEmpty()) return Extracted(hosts, secrets, params)
         val authorityAndPath = afterScheme.substringBefore('?')
         val query = afterScheme.substringAfter('?', "")
+        // Legacy ss://BASE64(method:password@host:port): the blob is a secret; its decoded form
+        // yields the real host / password.
+        if (link.startsWith("ss://", ignoreCase = true) && !authorityAndPath.contains('@')) {
+            val blob = authorityAndPath.trimEnd('/')
+            val decoded = legacySsDecode(blob)
+            if (decoded != null && decoded.contains('@')) {
+                val inner = extract("ss://$decoded")
+                return Extracted(inner.hosts, inner.secrets + blob + decoded, params)
+            }
+        }
         val authority = authorityAndPath.substringBefore('/')
         if (authority.contains('@')) {
             val userInfo = authority.substringBeforeLast('@')
@@ -79,6 +89,11 @@ object ShareLinkSecrets {
         runCatching { walk(JSONObject(json.trim()), "") }
         return Extracted(hosts, secrets.filter { it.length >= 4 }.toSet(), params)
     }
+
+    private fun legacySsDecode(blob: String): String? = runCatching {
+        val b = blob.replace('-', '+').replace('_', '/').trimEnd('=')
+        String(java.util.Base64.getDecoder().decode(b + "=".repeat((4 - b.length % 4) % 4)), Charsets.UTF_8)
+    }.getOrNull()
 
     private fun decode(s: String): String = try { URLDecoder.decode(s, "UTF-8") } catch (_: Exception) { s }
 }

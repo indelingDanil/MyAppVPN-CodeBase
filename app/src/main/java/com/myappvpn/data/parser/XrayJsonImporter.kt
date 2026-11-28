@@ -1,13 +1,13 @@
 package com.myappvpn.data.parser
 
 import com.myappvpn.data.model.VlessConfig
+import com.myappvpn.util.ShadowsocksMethods
 import com.myappvpn.util.XrayConfigBuilder
 import com.myappvpn.util.XrayJsonSanitizer
 import com.myappvpn.util.XrayParamValidators
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
-import java.util.Base64
 
 /**
  * Import of Xray-JSON subscriptions — what Remnawave ("XRAY_JSON" response rule) and Marzban
@@ -43,13 +43,11 @@ import java.util.Base64
  */
 object XrayJsonImporter {
 
-    const val PROTOCOL_VMESS = "vmess"
-    const val PROTOCOL_TROJAN = "trojan"
-    const val PROTOCOL_SHADOWSOCKS = "shadowsocks"
+    // Protocol names: VlessConfig.PROTOCOL_* (one set for links and JSON); "hysteria" is the Xray
+    // outbound protocol of Hysteria2 (imported as VlessConfig.PROTOCOL_HYSTERIA2 via its share link).
     private const val XRAY_HYSTERIA = "hysteria"
-    private const val XRAY_VLESS = "vless"
 
-    private val PROXY_PROTOCOLS = setOf(XRAY_VLESS, PROTOCOL_VMESS, PROTOCOL_TROJAN, PROTOCOL_SHADOWSOCKS, XRAY_HYSTERIA)
+    private val PROXY_PROTOCOLS = setOf(VlessConfig.PROTOCOL_VLESS, VlessConfig.PROTOCOL_VMESS, VlessConfig.PROTOCOL_TROJAN, VlessConfig.PROTOCOL_SHADOWSOCKS, XRAY_HYSTERIA)
     private const val PROXY_TAG = "proxy"
 
     // ── entry points ─────────────────────────────────────────────────────────────────────────
@@ -133,22 +131,24 @@ object XrayJsonImporter {
         stream: JSONObject,
         extraTcpMasks: List<JSONObject>,
     ): Pair<VlessConfig, JSONObject>? {
-        val listKey = if (protocol == XRAY_VLESS || protocol == PROTOCOL_VMESS) "vnext" else "servers"
+        val listKey = if (protocol == VlessConfig.PROTOCOL_VLESS || protocol == VlessConfig.PROTOCOL_VMESS) "vnext" else "servers"
         val ep = endpoint(settings, listKey) ?: return null
         val u = ep.user
 
         var uuid = ""
         var flow = ""
         var encryption = "none"
+        var password = ""                // trojan / shadowsocks (also kept in VlessConfig, like links)
+        var ssMethod = ""
         val protoSettings: JSONObject?   // null = VLESS: our own VLESS builder emits settings
         when (protocol) {
-            XRAY_VLESS -> {
+            VlessConfig.PROTOCOL_VLESS -> {
                 uuid = userId(u.opt("id")) ?: return null
                 flow = str(u.opt("flow"))
                 encryption = str(u.opt("encryption")).ifEmpty { "none" }   // validated by sanitizeForXray
                 protoSettings = null
             }
-            PROTOCOL_VMESS -> {
+            VlessConfig.PROTOCOL_VMESS -> {
                 val id = userId(u.opt("id")) ?: return null
                 // Xray 26.x maps anything else (incl. "none"/"zero") to "auto" itself.
                 val sec = str(u.opt("security")).lowercase().takeIf { it in VMESS_SECURITY } ?: "auto"
@@ -156,27 +156,27 @@ object XrayJsonImporter {
                     .put("address", ep.address).put("port", ep.port)
                     .put("users", JSONArray().put(JSONObject().put("id", id).put("security", sec)))))
             }
-            PROTOCOL_TROJAN -> {
-                val password = str(u.opt("password")).takeIf { it.isNotEmpty() } ?: return null
+            VlessConfig.PROTOCOL_TROJAN -> {
+                password = str(u.opt("password")).takeIf { it.isNotEmpty() } ?: return null
                 // Trojan "flow" was removed from Xray: setting one = config refused.
                 if (str(u.opt("flow")).isNotEmpty()) return null
                 protoSettings = JSONObject().put("servers", JSONArray().put(JSONObject()
                     .put("address", ep.address).put("port", ep.port).put("password", password)))
             }
-            PROTOCOL_SHADOWSOCKS -> {
-                val method = str(u.opt("method")).lowercase()
-                val password = str(u.opt("password"))
-                if (!validShadowsocks(method, password)) return null
+            VlessConfig.PROTOCOL_SHADOWSOCKS -> {
+                // Same cipher / 2022-PSK rules as ss:// links (2022 PSKs normalised to padded base64).
+                ssMethod = ShadowsocksMethods.method(str(u.opt("method"))) ?: return null
+                password = ShadowsocksMethods.password(ssMethod, str(u.opt("password"))) ?: return null
                 protoSettings = JSONObject().put("servers", JSONArray().put(JSONObject()
                     .put("address", ep.address).put("port", ep.port)
-                    .put("method", method).put("password", password)))
+                    .put("method", ssMethod).put("password", password)))
             }
             else -> return null
         }
 
         val raw = (streamConfig(stream, extraTcpMasks) ?: return null).copy(
             uuid = uuid, address = ep.address, port = ep.port, flow = flow, encryption = encryption,
-            protocol = protocol,
+            protocol = protocol, password = password, ssMethod = ssMethod,
         )
         // Same validation as a share link — incl. plaintext VLESS/Trojan to a public address.
         val cfg = VlessUriParser.sanitizeForXray(raw) ?: return null
@@ -435,30 +435,6 @@ object XrayJsonImporter {
         is String -> v.trim().toIntOrNull()
         else -> null
     }?.takeIf { it in 1..65535 }
-
-    private val SS_LEGACY = setOf(
-        "aes-128-gcm", "aes-256-gcm", "chacha20-poly1305", "chacha20-ietf-poly1305",
-        "xchacha20-poly1305", "xchacha20-ietf-poly1305",
-    )
-    private val SS_2022 = mapOf(
-        "2022-blake3-aes-128-gcm" to 16, "2022-blake3-aes-256-gcm" to 32, "2022-blake3-chacha20-poly1305" to 32,
-    )
-
-    /**
-     * Shadowsocks method/password Xray 26.11.9 can start with: AEAD methods with a non-empty
-     * password; SS-2022 with base64 PSK(s) of the method's key length ("psk1:psk2" multi-user only
-     * for AES — shadowsocks_2022 NewClient fails at core start otherwise). "none"/stream ciphers → no.
-     */
-    private fun validShadowsocks(method: String, password: String): Boolean {
-        if (password.isEmpty()) return false
-        if (method in SS_LEGACY) return true
-        val keyLen = SS_2022[method] ?: return false
-        val parts = password.split(':')
-        if (method.contains("chacha20") && parts.size > 1) return false
-        return parts.all { p ->
-            runCatching { Base64.getDecoder().decode(p).size == keyLen }.getOrDefault(false)
-        }
-    }
 
     // ── JSON helpers ─────────────────────────────────────────────────────────────────────────
 

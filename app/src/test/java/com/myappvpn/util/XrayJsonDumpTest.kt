@@ -23,7 +23,7 @@ import java.io.File
 
 /**
  * Configs with servers imported from an Xray-JSON subscription (alone and mixed with link-based
- * servers in one Auto balancer) → app/build/xray-configs/4nn_*.json / 5x_*.json for `xray run -test`.
+ * servers in one Auto balancer) → app/build/xray-configs/4nn_*.json / 6x_*.json for `xray run -test`.
  * Mirrors MyVpnService.prepareConfig's JSON steps like XrayConfigDumpTest.
  */
 class XrayJsonDumpTest {
@@ -78,10 +78,13 @@ class XrayJsonDumpTest {
         }
 
         val x = XrayTestFixtures
-        val links = listOf(x.REALITY_VISION, x.TLS_WS, x.XHTTP_EXTRA_LINK, x.GRPC_TLS, x.HY2_SALAMANDER, x.TLS_FM)
+        val links = listOf(
+            x.REALITY_VISION, x.TLS_WS, x.XHTTP_EXTRA_LINK, x.GRPC_TLS, x.HY2_SALAMANDER, x.TLS_FM,
+            x.TROJAN_WS, x.TROJAN_REALITY, x.SS_AEAD, x.SS_2022_MULTI,   // T9 links next to the JSON servers
+        )
             .map { VlessUriParser.parse(it) ?: error("link") }
         val mixed = XrayConfigBuilder.buildBalancer(links + json)
-        dump("50_balancer_links_and_json", prepare(mixed, fragment = false, withDns = false))
-        dump("51_balancer_links_and_json_fragment_dns", prepare(mixed, fragment = true, withDns = true))
+        dump("60_balancer_links_and_json", prepare(mixed, fragment = false, withDns = false))
+        dump("61_balancer_links_and_json_fragment_dns", prepare(mixed, fragment = true, withDns = true))
     }
 }

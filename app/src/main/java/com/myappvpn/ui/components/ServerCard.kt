@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import com.myappvpn.R
 import com.myappvpn.data.model.LatencyCategory
 import com.myappvpn.data.model.ServerProfile
+import com.myappvpn.data.model.VlessConfig
 import com.myappvpn.ui.theme.*
 
 @Composable
@@ -108,7 +109,9 @@ fun ServerCard(
                     }
                 }
                 Text(
-                    text = server.name,
+                    // Non-VLESS servers carry their protocol ("Trojan · name") — VLESS is the default.
+                    text = if (server.protocol == VlessConfig.PROTOCOL_VLESS) server.name
+                        else "${server.protocolLabel} · ${server.name}",
                     color = AetherTextSecondary,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,

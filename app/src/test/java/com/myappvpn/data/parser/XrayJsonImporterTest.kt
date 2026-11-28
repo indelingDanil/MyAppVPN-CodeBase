@@ -405,4 +405,40 @@ class XrayJsonImporterTest {
         assertTrue(PBK in ev.secrets)
         assertTrue("6ba85179e30d4fc2" in ev.secrets)
     }
+
+    // ── unified with the trojan:// / ss:// links (T9) ──
+
+    @Test
+    fun jsonServers_shareLinkProtocolConstants_labels_andRawOutboundWins() {
+        val body = JSONArray()
+            .put(fullConfig("t", trojanOutbound("t.example.com", tlsWsStream("t.example.com"))))
+            .put(fullConfig("s", ssOutbound("203.0.113.10", "AES-128-GCM", "pw")))
+            .put(fullConfig("v", vmessOutbound("v.example.com", tlsWsStream("v.example.com"))))
+            .put(fullConfig("h", hysteriaOutbound("hy.example.com")))
+        val r = import(body)
+        assertEquals(
+            listOf(VlessConfig.PROTOCOL_TROJAN, VlessConfig.PROTOCOL_SHADOWSOCKS, VlessConfig.PROTOCOL_VMESS, VlessConfig.PROTOCOL_HYSTERIA2),
+            r.map { it.first.protocol },
+        )
+        val profiles = r.map { (c, raw) -> VlessUriParser.toServerProfile(c, raw) }
+        assertEquals(listOf("Trojan", "SS", "VMess", "Hysteria2"), profiles.map { it.protocolLabel })
+
+        val trojan = VlessUriParser.parse(profiles[0].vlessUri)!!
+        assertTrue(trojan.isTrojan && trojan.rawOutbound.isNotEmpty())
+        assertEquals("tr-pass-123", trojan.password)
+        val ss = VlessUriParser.parse(profiles[1].vlessUri)!!
+        assertTrue(ss.isShadowsocks)
+        assertEquals("aes-128-gcm", ss.ssMethod)   // lowercased like ss:// links
+        assertEquals("pw", ss.password)
+        // rawOutbound takes precedence over the per-protocol builders: emitted as is, retagged.
+        for (c in listOf(trojan, ss)) {
+            val out = XrayConfigBuilder.buildProxyOutbound(c, "proxy-7")
+            val expected = JSONObject(c.rawOutbound).put("tag", "proxy-7")
+            assertEquals(expected.toString(), out.toString())
+        }
+        // One plaintext rule for links and JSON: trojan rejected, SS / VMess never.
+        assertTrue(import(trojanOutbound("t2.example.com", plainTcpStream())).isEmpty())
+        assertTrue(XrayConfigBuilder.isRejectedPlaintextVless(VlessUriParser.parse("trojan://pw@192.168.1.20:80?security=none")!!.copy(address = "8.8.8.8")))
+        assertFalse(XrayConfigBuilder.isRejectedPlaintextVless(ss))
+    }
 }

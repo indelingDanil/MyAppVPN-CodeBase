@@ -91,6 +91,42 @@ object XrayTestFixtures {
     val XHTTP_NEW_FIELDS = "vless://$UUID@xh2.example.org:443?security=tls&sni=xh2.example.org&type=xhttp" +
         "&path=%2Fxh&mode=packet-up&extra=${enc(XHTTP_NEW_EXTRA)}#xhttp-new"
 
+    // ── Trojan / Shadowsocks (T9) ──
+
+    private fun b64(s: String): String = Base64.getEncoder().encodeToString(s.toByteArray())
+    private fun b64urlNoPad(s: String): String = Base64.getUrlEncoder().withoutPadding().encodeToString(s.toByteArray())
+    val SS2022_KEY16: String = Base64.getEncoder().encodeToString(ByteArray(16) { (it + 1).toByte() })
+    val SS2022_KEY32: String = Base64.getEncoder().encodeToString(ByteArray(32) { (it * 3 + 1).toByte() })
+    val SS2022_KEY32B: String = Base64.getEncoder().encodeToString(ByteArray(32) { (it * 5 + 2).toByte() })
+
+    /** Trojan, no `security` param (= tls), ws with a capitalised `Host` key (real lists have it). */
+    val TROJAN_WS = "trojan://p%40ss@104.19.45.195:443?type=ws&path=%2F%3Fed%3D2560&Host=cdn.example.com" +
+        "&fp=ios&alpn=http%2F1.1&allowInsecure=1#DE%20trojan"
+    val TROJAN_TCP = "trojan://pw@trojan.example.com:443?security=tls&sni=trojan.example.com#trojan-tcp"
+    val TROJAN_GRPC = "trojan://pw@grpc.example.org:443?security=tls&sni=grpc.example.org&type=grpc" +
+        "&serviceName=tsvc&mode=multi&authority=auth.example.org&pcs=$PIN_A#trojan-grpc"
+    val TROJAN_REALITY = "trojan://pw@198.51.100.30:443?security=reality&sni=www.apple.com&pbk=$PBK&sid=ab" +
+        "&type=tcp&flow=xtls-rprx-vision#trojan-reality"
+    val TROJAN_XHTTP_FM = "trojan://pw@xh.example.net:443?security=tls&sni=xh.example.net&type=xhttp&path=%2Fx" +
+        "&mode=stream-one&fm=${enc(FM_FRAGMENTS)}#trojan-xhttp"
+    val TROJAN_PLAIN_PUBLIC = "trojan://pw@8.8.8.8:80?security=none#plain"
+    val TROJAN_PLAIN_PRIVATE = "trojan://pw@192.168.1.20:8080?security=none&type=tcp#lan"
+
+    /** SIP002, base64url userinfo without padding. */
+    val SS_AEAD = "ss://${b64urlNoPad("chacha20-ietf-poly1305:s3cret")}@ss.example.com:8388#FR%20ss"
+    /** Same server, padded standard base64 + trailing "/" (must be ONE identity with [SS_AEAD]). */
+    val SS_AEAD_PADDED = "ss://${b64("chacha20-ietf-poly1305:s3cret")}@ss.example.com:8388/#other%20name"
+    /** Legacy whole-base64 form of the same server. */
+    val SS_LEGACY = "ss://${b64("chacha20-ietf-poly1305:s3cret@ss.example.com:8388")}#legacy"
+    val SS_AES = "ss://${b64("aes-256-gcm:pw")}@203.0.113.80:443#ss-aes"
+    /** SIP002 plain userinfo, 2022 single key. */
+    val SS_2022 = "ss://2022-blake3-aes-128-gcm:${enc(SS2022_KEY16)}@ss22.example.com:443#ss2022"
+    /** 2022 multi-user "iPSK:uPSK". */
+    val SS_2022_MULTI = "ss://2022-blake3-aes-256-gcm:${enc("$SS2022_KEY32:$SS2022_KEY32B")}@ss22m.example.com:443#ss2022m"
+    val SS_2022_CHACHA = "ss://${b64("2022-blake3-chacha20-poly1305:$SS2022_KEY32")}@ss22c.example.com:443#ss2022c"
+    val SS_PLUGIN = "ss://${b64("chacha20-ietf-poly1305:pw")}@ss.example.com:443?plugin=" +
+        enc("v2ray-plugin;mode=websocket;host=ss.example.com;path=/x;tls") + "#plugin"
+
     fun outbounds(root: JSONObject): List<JSONObject> {
         val arr = root.getJSONArray("outbounds")
         return (0 until arr.length()).map { arr.getJSONObject(it) }

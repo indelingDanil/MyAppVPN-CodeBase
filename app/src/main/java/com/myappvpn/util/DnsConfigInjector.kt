@@ -2,6 +2,7 @@ package com.myappvpn.util
 
 import com.myappvpn.data.model.DnsPresets
 import com.myappvpn.data.model.EffectiveDns
+import com.myappvpn.data.model.VlessConfig
 import com.myappvpn.data.model.XrayDnsEntry
 import org.json.JSONArray
 import org.json.JSONObject
@@ -233,9 +234,13 @@ object DnsConfigInjector {
         })
     }
 
-    private val PROXY_PROTOCOLS = setOf("vless", "hysteria")
+    // "hysteria" = the Xray outbound protocol of Hysteria2; vmess only comes from Xray-JSON subscriptions.
+    private val PROXY_PROTOCOLS = setOf(
+        VlessConfig.PROTOCOL_VLESS, "hysteria", VlessConfig.PROTOCOL_TROJAN, VlessConfig.PROTOCOL_SHADOWSOCKS,
+        VlessConfig.PROTOCOL_VMESS,
+    )
 
-    /** Tag of the first server (VLESS / Hysteria2) outbound ("proxy" in XrayConfigBuilder.build); fallback "proxy". */
+    /** Tag of the first server (VLESS / Hysteria2 / Trojan / SS / VMess) outbound ("proxy" in XrayConfigBuilder.build); fallback "proxy". */
     private fun findProxyOutboundTag(root: JSONObject): String {
         val outs = root.optJSONArray("outbounds") ?: return "proxy"
         for (i in 0 until outs.length()) {
