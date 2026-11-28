@@ -357,8 +357,8 @@ object VlessUriParser {
         // Split user@host:port?query
         val atIdx = withoutScheme.indexOf('@')
         if (atIdx <= 0) return null                      // no '@' or empty UUID
-        val uuid = withoutScheme.substring(0, atIdx).trim()
-        if (uuid.isEmpty()) return null
+        // Same id rule as the Xray-JSON importer: a UUID or 1..30 bytes, else Xray refuses the config.
+        val uuid = XrayParamValidators.userId(withoutScheme.substring(0, atIdx)) ?: return null
         val rest = withoutScheme.substring(atIdx + 1)
 
         // Split host:port from query. The authority ends at the first '/' or '?'
@@ -429,6 +429,8 @@ object VlessUriParser {
      *    (invalid → just not set). `allowInsecure` / `insecure` are IGNORED: removed from Xray (it
      *    refuses the config); a self-signed server only works when the link also carries `pcs`.
      *  - REALITY: `pqv` → mldsa65Verify (invalid → not set).
+     *  - VLESS `id`: a UUID or 1..30 bytes (XrayParamValidators.userId) else dropped; xhttp `mode`
+     *    outside auto/packet-up/stream-up/stream-one → "" (Xray's default) — same as the JSON importer.
      *  - gRPC: `authority`; `mode=guna` (custom codec Xray doesn't implement) → dropped.
      *  - mKCP: unknown `headerType` → dropped (packets undecodable); `mtu` / `tti` out of range → default.
      *  - `fm`: whitelist-sanitized (XrayJsonSanitizer.finalMask); a server-paired mask we can't pass → dropped.
@@ -464,6 +466,8 @@ object VlessUriParser {
             )
         }
         when (transport) {
+            // Unknown xhttp mode → Xray's default (as the JSON importer does), not a refused config.
+            "xhttp", "splithttp" -> out = out.copy(xhttpMode = XrayParamValidators.xhttpMode(c.xhttpMode))
             "grpc" -> {
                 XrayParamValidators.grpcMultiMode(c.xhttpMode) ?: return null
                 out = out.copy(grpcAuthority = XrayParamValidators.grpcAuthority(c.grpcAuthority))

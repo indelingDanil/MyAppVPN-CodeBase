@@ -16,7 +16,6 @@ object XrayJsonSanitizer {
 
     // ── XHTTP `extra` ────────────────────────────────────────────────────────────────────────
 
-    private val XHTTP_MODES = setOf("auto", "packet-up", "stream-up", "stream-one")
     private val PADDING_PLACEMENTS = setOf("cookie", "header", "query", "queryInHeader")
     private val PADDING_METHODS = setOf("repeat-x", "tokenish")
     private val ID_PLACEMENTS = setOf("path", "cookie", "header", "query")
@@ -159,7 +158,7 @@ object XrayJsonSanitizer {
             else -> return null
         }
         val x = src.optJSONObject("xhttpSettings") ?: src.optJSONObject("splithttpSettings") ?: JSONObject()
-        val mode = (x.opt("mode") as? String)?.takeIf { it in XHTTP_MODES } ?: "auto"
+        val mode = (x.opt("mode") as? String)?.takeIf { it in XrayParamValidators.XHTTP_MODES } ?: "auto"
         out.put("xhttpSettings", xhttpExtra(x, mode, allowDownload = false).apply {
             put("path", (x.opt("path") as? String)?.takeIf { it.startsWith("/") } ?: "/")
             (x.opt("host") as? String)?.takeIf { HOST.matches(it) }?.let { put("host", it) }

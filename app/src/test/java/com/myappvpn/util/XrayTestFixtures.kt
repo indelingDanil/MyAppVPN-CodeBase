@@ -20,6 +20,12 @@ object XrayTestFixtures {
         "\"xmux\":{\"maxConcurrency\":\"16-32\",\"maxConnections\":4,\"hKeepAlivePeriod\":30}}"
     val XHTTP_EXTRA_LINK = "vless://$UUID@x.example.org:443?security=tls&sni=x.example.org&type=xhttp" +
         "&path=%2Fxh&mode=packet-up&alpn=h2&extra=" + java.net.URLEncoder.encode(XHTTP_EXTRA, "UTF-8") + "#FI%20xhttp"
+    // T14 parity with the JSON importer: a malformed 36-char id (Xray refuses the whole config) and
+    // an unknown xhttp mode (falls back to "auto"), plus a short (≤ 30 bytes) non-UUID id Xray hashes.
+    val BAD_UUID = "vless://0000000-zzzz-0000-0000-000000000000@203.0.113.9:443?security=tls&sni=a.example.com&type=ws#bad%20id"
+    val ID_31_BYTES = "vless://" + "a".repeat(31) + "@203.0.113.9:443?security=tls&sni=a.example.com&type=ws#31%20bytes"
+    val SHORT_TEXT_ID = "vless://my-secret-id@203.0.113.9:443?security=tls&sni=a.example.com&type=ws#short%20id"
+    val XHTTP_BAD_MODE = "vless://$UUID@x.example.org:443?security=tls&sni=x.example.org&type=xhttp&path=%2Fxh&mode=multi#bad%20mode"
     val XHTTP_REALITY = "vless://$UUID@198.51.100.20:8443?security=reality&sni=www.apple.com&pbk=$PBK" +
         "&sid=ab&type=xhttp&path=%2F&mode=auto#US%20xhttp-reality"
     val GRPC_TLS = "vless://$UUID@grpc.example.net:443?security=tls&sni=grpc.example.net&type=grpc" +

@@ -242,7 +242,7 @@ object XrayJsonImporter {
                 path = str(x.opt("path")).ifEmpty { "/" }
                 host = str(x.opt("host"))
                 // Xray refuses an unknown mode → fall back to its default.
-                mode = str(x.opt("mode")).takeIf { it in XHTTP_MODES }.orEmpty()
+                mode = XrayParamValidators.xhttpMode(str(x.opt("mode")))
                 // In JSON the extra options sit directly in xhttpSettings and/or in its `extra`;
                 // the link `extra` sanitizer (XrayJsonSanitizer.xhttpExtra) whitelists them.
                 val merged = JSONObject()
@@ -409,20 +409,10 @@ object XrayJsonImporter {
 
     private val VMESS_SECURITY = setOf("auto", "aes-128-gcm", "chacha20-poly1305")
     private val XHTTP_OWN_KEYS = setOf("path", "host", "mode", "extra")
-    private val XHTTP_MODES = setOf("auto", "packet-up", "stream-up", "stream-one")
-    private val UUID_FORM = Regex("^[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}$")
     private val HOST = Regex("""^[A-Za-z0-9._\-:]{1,253}$""")
 
-    /** VLESS/VMess `id` as Xray uuid.ParseString accepts it: a UUID, or 1..30 bytes (hashed into one). */
-    private fun userId(v: Any?): String? {
-        val id = (v as? String)?.trim() ?: return null
-        val bytes = id.toByteArray(Charsets.UTF_8).size
-        return when {
-            UUID_FORM.matches(id) -> id
-            bytes in 1..30 -> id
-            else -> null
-        }
-    }
+    /** VLESS/VMess `id` as Xray uuid.ParseString accepts it (shared with the share-link parser). */
+    private fun userId(v: Any?): String? = XrayParamValidators.userId(v as? String)
 
     /** Address: hostname / IPv4 / IPv6 (brackets stripped). */
     private fun host(v: Any?): String? {

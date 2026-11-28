@@ -88,6 +88,24 @@ object XrayParamValidators {
         return true
     }
 
+    // ── VLESS / VMess user id (common/uuid ParseString) ───────────────────────────────────────
+
+    private val UUID_FORM = Regex("^[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}$")
+
+    /**
+     * VLESS / VMess `id` as Xray accepts it: a UUID (hyphens optional), or 1..30 bytes of any text
+     * (hashed into a UUID). Anything else (empty, 31 bytes, a malformed 32..36-char "UUID"…) makes
+     * Xray refuse the whole config → null (drop the server).
+     */
+    fun userId(raw: String?): String? {
+        val id = raw?.trim().orEmpty()
+        return when {
+            UUID_FORM.matches(id) -> id
+            id.toByteArray(Charsets.UTF_8).size in 1..30 -> id
+            else -> null
+        }
+    }
+
     // ── TLS (infra/conf/transport_security.go TLSConfig.Build) ────────────────────────────────
 
     private val HEX64 = Regex("^[0-9a-f]{64}$")
@@ -167,6 +185,12 @@ object XrayParamValidators {
     // ── Transports ────────────────────────────────────────────────────────────────────────────
 
     private val AUTHORITY = Regex("""^[A-Za-z0-9.\-\[\]:_]{1,255}$""")
+
+    /** XHTTP modes Xray accepts (SplitHTTPConfig.Build; "" = its default "auto"). */
+    val XHTTP_MODES = setOf("auto", "packet-up", "stream-up", "stream-one")
+
+    /** xhttp `mode`: one of [XHTTP_MODES], else "" (Xray's default "auto") — an unknown mode would make Xray refuse the config. */
+    fun xhttpMode(raw: String?): String = raw?.trim().orEmpty().takeIf { it in XHTTP_MODES }.orEmpty()
 
     /** `authority` → grpcSettings.authority (an HTTP/2 :authority); invalid → "". */
     fun grpcAuthority(raw: String?): String = raw?.trim().orEmpty().takeIf { AUTHORITY.matches(it) }.orEmpty()

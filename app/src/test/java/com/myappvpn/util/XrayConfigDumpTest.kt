@@ -143,6 +143,15 @@ class XrayConfigDumpTest {
         val mixed = all + t9.map { p(it.second) }
         dump("52_balancer_all_protocols", prepare(XrayConfigBuilder.buildBalancer(mixed), fragment = false, withDns = false))
         dump("53_balancer_all_protocols_fragment_dns", prepare(XrayConfigBuilder.buildBalancer(mixed), fragment = true, withDns = true))
+
+        // T14: a subscription with links Xray would refuse (malformed id, 31-byte id) and an unknown
+        // xhttp mode — the bad ones are filtered / the mode falls back, so the Auto config still starts.
+        val dirty = listOf(x.REALITY_VISION, x.BAD_UUID, x.ID_31_BYTES, x.SHORT_TEXT_ID, x.XHTTP_BAD_MODE, x.TLS_WS)
+            .joinToString("\n")
+        val dirtyPool = VlessUriParser.parseSubscription(dirty).map { it.first }
+        assertTrue(dirtyPool.size == 4)
+        dump("54_balancer_bad_links_filtered", prepare(XrayConfigBuilder.buildBalancer(dirtyPool), fragment = false, withDns = true))
+        dump("55_single_xhttp_bad_mode_auto", prepare(XrayConfigBuilder.build(p(x.XHTTP_BAD_MODE)), fragment = false, withDns = false))
     }
 
     /**
