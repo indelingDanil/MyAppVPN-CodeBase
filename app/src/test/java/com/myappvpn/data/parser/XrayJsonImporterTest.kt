@@ -364,7 +364,7 @@ class XrayJsonImporterTest {
         assertEquals("proxy-1", raw.getString("tag"))
         assertEquals(JSONObject(json.rawOutbound).put("tag", "proxy-1").toString(), raw.toString())
 
-        assertEquals(2, XrayConfigBuilder.applyTlsFragment(root, true))
+        assertEquals(1, XrayConfigBuilder.applyTlsFragment(root, true))
         assertEquals("fragment", root.getJSONArray("outbounds").getJSONObject(1).getJSONObject("streamSettings")
             .getJSONObject("finalmask").getJSONArray("tcp").getJSONObject(0).getString("type"))
         XrayConfigBuilder.applyTlsFragment(root, false)

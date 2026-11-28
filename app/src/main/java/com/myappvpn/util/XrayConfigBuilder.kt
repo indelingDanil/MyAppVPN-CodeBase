@@ -6,8 +6,14 @@ import org.json.JSONObject
 
 object XrayConfigBuilder {
 
-    /** Observatory probe target — a server must reach Telegram (any HTTP answer) to be "alive". */
-    const val TELEGRAM_PROBE_URL = "https://t.me/"
+    /**
+     * Observatory probe target. Xray 26.11.9 counts ANY HTTP answer as success (burst/ping.go
+     * MeasureDelay checks no status code) and HEAD reads no body, so this only proves "the server
+     * forwards HTTPS to a well-known host": a tiny, unthrottled Google endpoint (Xray's own default
+     * is the same generate_204, healthping.go:64; sing-box / mihomo urltest use it too). t.me was
+     * dropped: heavy and throttled in RU, it failed every probe even on good servers.
+     */
+    const val PROBE_URL = "https://www.gstatic.com/generate_204"
 
     /** Loopback + TUN subnet destinations that proxy clients must never reach through Xray. */
     val LOCAL_BLOCK_IPS = listOf("127.0.0.0/8", "::1/128", "172.19.0.0/30", "fdfe:dcba:9876::/126")
@@ -199,42 +205,98 @@ object XrayConfigBuilder {
      * Per-pool knowledge the app has and Xray doesn't, for [buildBalancer]. Indices are proxy-N.
      *
      * @param fallbackIndex balancer `fallbackTag` target — the best recently verified pool server
-     *   (ConfigRepository.balancerHints). Null / out of range → proxy-0.
+     *   (ConfigRepository.balancerHints). Null / out of range / a quarantine blackhole → the first
+     *   real member.
      * @param verifiedIndices pool servers with a fresh "verified working" stamp; the others get
      *   [COST_UNVERIFIED]. Null = unknown → no unverified penalty at all.
      */
     data class BalancerHints(
         val fallbackIndex: Int? = null,
         val verifiedIndices: Set<Int>? = null,
+        /**
+         * Observe (probe) only the first N pool members — the pool is ordered best-first — so
+         * Xray's initial all-at-once Check fires N handshakes instead of the whole pool. Members
+         * ≥ N get "spare-N" tags ([memberTag]): still pinnable via `bo`, never probed, never
+         * picked by leastLoad. Null (default) = observe every member, all tagged "proxy-N".
+         * Enable only once every tag consumer (service pins / tag parsing, log classifier,
+         * XrayPoolPreflight members) goes through [memberTag] / [memberIndex].
+         */
+        val probeGroupSize: Int? = null,
     )
 
     // ── Auto balancer tuning (checked against Xray v26.11.9 app/observatory/burst + app/router) ──
-    // burstObservatory: each outbound is probed SAMPLING times per INTERVAL×SAMPLING round at
-    // random moments (no fixed cadence for DPI to spot); the ring buffer keeps SAMPLING results,
-    // valid for 2 rounds. Every probe is a fresh connection (keep-alive off) through the outbound.
-    // 1m×4 = one probe per server per minute on average: 2× the old observatory's traffic
-    // (30s would be 4×, ~50 MB/h on mobile for a 50-server pool) — the tolerance filter below
-    // still drops a dying server after its 2nd failed probe (~2 min).
-    const val BURST_INTERVAL = "1m"
-    const val BURST_SAMPLING = 4
-    const val BURST_TIMEOUT = "4s"
+    // burstObservatory (healthping.go): a round lasts INTERVAL×SAMPLING (:95) and probes every
+    // observed outbound SAMPLING times at random moments inside it (:184) — on average one probe
+    // per outbound per INTERVAL, no fixed cadence for DPI to spot. The first round starts right at
+    // launch (:109-126) next to the one-shot initial Check (:100-107), which probes ALL subjects
+    // at once (no concurrency limit). The ring keeps SAMPLING results (:247), valid for 2 rounds
+    // (:246). Every probe is a fresh connection (keep-alive off, ping.go newHTTPClient).
+    // 2m×3: one probe per server per 2 min — half the old 1m×4 traffic and radio wake-ups; a
+    // 3-slot ring forgets a failure after 3 newer probes. After a failed initial Check a good
+    // server gets its next probe ~1.5 min later on average (first of 3 uniform picks in 6 min).
+    const val BURST_INTERVAL = "2m"
+    const val BURST_SAMPLING = 3
+    // One probe = fresh TCP + server handshake (REALITY/TLS) + TLS to gstatic + HEAD; 4s was too
+    // tight on weak 4G, above all during the all-at-once initial Check. Same budget is used for the
+    // direct connectivity check below (healthping.go:278-281).
+    const val BURST_TIMEOUT = "8s"
     /**
      * Fetched DIRECTLY by the Xray process (outside the TUN) only after a failed probe: if this
-     * fails too, the local network is down and the failure is NOT counted against the server.
+     * fails too, the local network is down and the failure is NOT counted against the server
+     * (healthping.go:196-203; the 0 result is dropped at :220).
      * ya.ru: reachable on RU mobile whitelists (where gstatic / Cloudflare may not be).
      */
     const val CONNECTIVITY_CHECK_URL = "https://ya.ru/"
-    // leastLoad: one node (stable exit IP); drop nodes whose average probe time ≥ MAX_RTT or with
-    // more than 1 of the last 4 probes failed; costs scale the sort key (RTT deviation) by √cost.
+    // leastLoad (strategy_leastload.go shouldSelectNode :327-342): one node (stable exit IP). A node
+    // qualifies when alive (≥1 success in the window, burstobserver.go:44), its AVERAGE probe time
+    // < MAX_RTT (:332) and failed/all ≤ TOLERANCE (:338 drops only on "> tolerance"; untested and
+    // expired slots don't count, healthping_result.go:89-107). 0.5 over a 3-slot ring: one failed
+    // probe (e.g. the start-up stampede) plus ONE later success re-qualifies a node (1/2); the old
+    // 0.25 over 4 slots needed three successes. Two failures of the last three still drop it.
+    // Costs scale the sort key (RTT deviation) by √cost.
     const val LEAST_LOAD_EXPECTED = 1
-    const val LEAST_LOAD_MAX_RTT = "2s"
-    const val LEAST_LOAD_TOLERANCE = 0.25
+    const val LEAST_LOAD_MAX_RTT = "4s"
+    const val LEAST_LOAD_TOLERANCE = 0.5
     const val COST_HYSTERIA2 = 1.5
     const val COST_UNVERIFIED = 2.0
 
+    /** Tag prefix of observed balancer members ("proxy-N"); also the observatory subjectSelector. */
+    const val MEMBER_PREFIX = "proxy-"
     /**
-     * Builds a balancer config: one outbound per server (tags "proxy-0"…"proxy-N"), a
-     * burstObservatory that probes each via real HTTPS requests to Telegram, and routing through
+     * Tag prefix of pool members outside the probe group ([BalancerHints.probeGroupSize]). Must
+     * not start with [MEMBER_PREFIX]: Xray selectors are plain prefixes (outbound.go Manager.Select).
+     */
+    const val SPARE_PREFIX = "spare-"
+
+    /** Outbound tag of pool member [index]: "proxy-N", or "spare-N" outside a probe group. */
+    fun memberTag(index: Int, probeGroupSize: Int? = null): String =
+        if (probeGroupSize != null && index >= probeGroupSize) "$SPARE_PREFIX$index" else "$MEMBER_PREFIX$index"
+
+    /** Pool index of a member tag ("proxy-7" → 7, "spare-17" → 17); null for any other tag. */
+    fun memberIndex(tag: String?): Int? = when {
+        tag == null -> null
+        tag.startsWith(MEMBER_PREFIX) -> tag.removePrefix(MEMBER_PREFIX).toIntOrNull()
+        tag.startsWith(SPARE_PREFIX) -> tag.removePrefix(SPARE_PREFIX).toIntOrNull()
+        else -> null
+    }?.takeIf { it >= 0 }
+
+    /**
+     * Pool members of a built balancer config ([buildBalancer], also after
+     * XrayPoolPreflight.quarantine) that are blackholes — servers that couldn't be emitted and
+     * would swallow all traffic. Never pin / re-pin / fall back to these. Empty on a parse error.
+     */
+    fun blackholeMemberTags(configJson: String): Set<String> = try {
+        val outs = JSONObject(configJson).optJSONArray("outbounds") ?: JSONArray()
+        (0 until outs.length()).mapNotNull { outs.optJSONObject(it) }
+            .filter { memberIndex(it.optString("tag")) != null && it.optString("protocol") == "blackhole" }
+            .mapTo(LinkedHashSet()) { it.optString("tag") }
+    } catch (_: Exception) {
+        emptySet()
+    }
+
+    /**
+     * Builds a balancer config: one outbound per server (tags [memberTag]: "proxy-0"…"proxy-N"), a
+     * burstObservatory that probes the "proxy-" members via real HTTPS requests, and routing through
      * a balancer with the `leastLoad` strategy (see [balancerJson]). The app normally PINS the
      * balancer (`xray api bo`) and only reads its pick (`bi` "Selects") to choose a re-pin target;
      * the strategy alone routes while nothing is pinned (start-up, API disabled).
@@ -284,13 +346,19 @@ object XrayConfigBuilder {
             put(apiInbound(apiSocketPath))
         })
 
-        // One VLESS outbound per server, tagged proxy-0 … proxy-N. One server that can't be built
-        // or fails the last-line value check must not take the whole pool down (Xray refuses —
+        // One outbound per server, tagged proxy-0 … proxy-N ([memberTag]). One server that can't be
+        // built or fails the last-line value check must not take the whole pool down (Xray refuses —
         // or panics on — the entire config): it becomes a same-tag blackhole instead.
+        val group = probeGroup(configs, hints)
+        val members = configs.mapIndexed { index, cfg -> guardedProxyOutbound(cfg, memberTag(index, group)) }
+        val blackholes = members.indices.filterTo(HashSet()) { members[it].optString("protocol") == "blackhole" }
+        // Xray's default handler is the FIRST outbound (proxyman/outbound: the first added handler);
+        // it carries traffic routed to a missing tag. Keep it a real server, never a quarantine
+        // blackhole: the first healthy member goes first (tags, hence indices, are unchanged).
+        val firstHealthy = members.indices.firstOrNull { it !in blackholes } ?: 0
         root.put("outbounds", JSONArray().apply {
-            configs.forEachIndexed { index, cfg ->
-                put(guardedProxyOutbound(cfg, "proxy-$index"))
-            }
+            if (members.isNotEmpty()) put(members[firstHealthy])
+            members.forEachIndexed { index, o -> if (index != firstHealthy) put(o) }
             // DNS outbound — answers hijacked :53 queries via the DoH resolver (dns{} above)
             put(JSONObject().apply {
                 put("tag", "dns-out")
@@ -311,15 +379,13 @@ object XrayConfigBuilder {
         })
 
         // burstObservatory (replaces `observatory`: Xray registers both as THE observatory
-        // feature, so only one may exist). Probe Telegram specifically: a server only counts as
-        // alive if it actually reaches t.me through the tunnel — fast-ping-but-can't-unblock
-        // servers never win. Any HTTP answer counts (Xray checks no status code).
+        // feature, so only one may exist). See [PROBE_URL] / [burstObservatoryJson].
         root.put("burstObservatory", burstObservatoryJson())
 
         // Routing: private → direct; everything else → balancer (leastLoad)
         root.put("routing", JSONObject().apply {
             put("domainStrategy", "IPIfNonMatch")
-            put("balancers", JSONArray().apply { put(balancerJson(configs, hints)) })
+            put("balancers", JSONArray().apply { put(balancerJson(configs, hints, blackholes)) })
             put("rules", JSONArray().apply {
                 // API calls (loopback dokodemo-door) → api handler. MUST be first.
                 put(JSONObject().apply {
@@ -352,11 +418,25 @@ object XrayConfigBuilder {
         return root.toString(2)
     }
 
-    /** `burstObservatory` for [buildBalancer]: randomized Telegram HEAD probes of every proxy-*. */
+    /** [BalancerHints.probeGroupSize] when it actually splits the pool, else null (all observed). */
+    private fun probeGroup(configs: List<VlessConfig>, hints: BalancerHints): Int? =
+        hints.probeGroupSize?.takeIf { it in 1 until configs.size }
+
+    /**
+     * `burstObservatory` for [buildBalancer]: randomized generate_204 HEAD probes of every
+     * "proxy-" member ("spare-" members of a probe group are not observed).
+     *
+     * Start-up stampede trade-off: Xray's initial Check probes every subject at once. Without a
+     * probe group that is the whole pool (up to 50 parallel handshakes on weak 4G → correlated
+     * false failures); the 8s timeout, the connectivity check (a choked link fails it too → not
+     * counted) and tolerance 0.5 (one later success re-qualifies) absorb most of it. A probe group
+     * caps it at N, at the price that only those N can ever be leastLoad's pick — the rest are
+     * reachable only by an app pin (`bo`).
+     */
     fun burstObservatoryJson(): JSONObject = JSONObject().apply {
-        put("subjectSelector", JSONArray().apply { put("proxy-") })
+        put("subjectSelector", JSONArray().apply { put(MEMBER_PREFIX) })
         put("pingConfig", JSONObject().apply {
-            put("destination", TELEGRAM_PROBE_URL)
+            put("destination", PROBE_URL)
             put("connectivity", CONNECTIVITY_CHECK_URL)
             put("interval", BURST_INTERVAL)
             put("sampling", BURST_SAMPLING)
@@ -375,16 +455,32 @@ object XrayConfigBuilder {
      *    failed/all ≤ `tolerance`.
      *  - `fallbackTag` is used only when there is no override AND nothing qualifies (all dead,
      *    or no probe finished yet right after start). Without it Xray falls through to the
-     *    default handler = the first outbound (proxy-0, an arbitrary server). Never "direct".
+     *    default handler = the first outbound. Never "direct", never a [blackholes] member:
+     *    hints.fallbackIndex if it is a real server, else the first real one (index 0 only when
+     *    every member is a blackhole).
      *  - An override set via `xray api bo` wins over all of this (Balancer.PickOutbound), and
      *    `bi` "Selects" lists the strategy's pick (GetPrincipleTarget) — same shape as leastPing.
+     *  - With a probe group, "spare-N" members are in the selector (`bi` lists them, `bo` may pin
+     *    them) but never observed, so leastLoad never picks them (getNodes ranks observed tags only).
+     *
+     * @param blackholes pool indices emitted as quarantine blackholes.
      */
-    fun balancerJson(configs: List<VlessConfig>, hints: BalancerHints = BalancerHints()): JSONObject {
-        val fallback = hints.fallbackIndex?.takeIf { it in configs.indices } ?: 0
+    fun balancerJson(
+        configs: List<VlessConfig>,
+        hints: BalancerHints = BalancerHints(),
+        blackholes: Set<Int> = emptySet(),
+    ): JSONObject {
+        val group = probeGroup(configs, hints)
+        val fallback = hints.fallbackIndex?.takeIf { it in configs.indices && it !in blackholes }
+            ?: configs.indices.firstOrNull { it !in blackholes }
+            ?: 0
         return JSONObject().apply {
             put("tag", "balancer")
-            put("selector", JSONArray().apply { put("proxy-") })
-            put("fallbackTag", "proxy-$fallback")
+            put("selector", JSONArray().apply {
+                put(MEMBER_PREFIX)
+                if (group != null) put(SPARE_PREFIX)
+            })
+            put("fallbackTag", memberTag(fallback, group))
             put("strategy", JSONObject().apply {
                 put("type", "leastLoad")
                 put("settings", JSONObject().apply {
@@ -404,7 +500,9 @@ object XrayConfigBuilder {
      */
     private fun leastLoadCosts(configs: List<VlessConfig>, hints: BalancerHints): JSONArray {
         val byCost = sortedMapOf<Double, MutableList<Int>>()
+        val observed = probeGroup(configs, hints) ?: configs.size   // spares are never ranked
         configs.forEachIndexed { i, cfg ->
+            if (i >= observed) return@forEachIndexed
             var cost = 1.0
             if (cfg.isHysteria2) cost *= COST_HYSTERIA2
             if (hints.verifiedIndices != null && i !in hints.verifiedIndices) cost *= COST_UNVERIFIED
@@ -856,7 +954,7 @@ object XrayConfigBuilder {
     private const val LEGACY_TLS_FRAGMENT_TAG = "tls-fragment"
     // finalmask "fragment": split the ClientHello into 100–200-byte TCP writes with a 10–20 ms
     // pause between them — enough to hide the SNI from simple per-packet DPI while adding only
-    // ~50–150 ms to the handshake (a ~500-byte chrome/REALITY hello → 3–5 pieces).
+    // ~50–150 ms to the handshake (a ~500-byte chrome hello → 3–5 pieces).
     // Keys per Xray 26.11.9 FragmentMask: packets / length / delay (freedom's old `interval`).
     // Spelled DESCENDING on purpose ("max-min"): Xray's Int32Range orders the ends itself (same
     // 100–200 / 10–20 ms), while every server-provided fragment mask passes
@@ -873,7 +971,7 @@ object XrayConfigBuilder {
 
     /**
      * "Обход DPI": fragment the TLS ClientHello sent to the VPN server. Every outbound that dials
-     * a VPN server (vless/vmess/trojan/ss with TLS or REALITY, TCP-based transport) gets
+     * a VPN server with security "tls" (vless/vmess/trojan/ss, TCP-based transport) gets
      *
      *     "streamSettings":{"finalmask":{"tcp":[{"type":"fragment",
      *         "settings":{"packets":"tlshello","length":"200-100","delay":"20-10"}}]}}
@@ -884,7 +982,8 @@ object XrayConfigBuilder {
      * Hysteria2 / the OpenFlux socks chain are never touched; other finalmask entries (Hysteria2
      * salamander / quicParams) are preserved. Fragment masks the server link brought itself (`fm`)
      * are never removed; when one of them already splits the ClientHello ("tlshello") ours isn't
-     * added on top (the outbound still counts as fragmented).
+     * added on top (the outbound still counts as fragmented). REALITY outbounds are left alone
+     * (see [wantsTlsFragment]); our masks on them from older builds are stripped.
      *
      * Idempotent in both directions: [enabled] = false removes our fragment masks — and the
      * legacy `tls-fragment` freedom outbound + dialerProxy of configs built by older versions —
@@ -983,7 +1082,11 @@ object XrayConfigBuilder {
 
     private fun wantsTlsFragment(o: JSONObject, stream: JSONObject): Boolean {
         if (o.optString("protocol") !in FRAGMENT_PROTOCOLS) return false
-        if (stream.optString("security") !in setOf("tls", "reality")) return false  // no ClientHello
+        // TLS only. Plain: no ClientHello. REALITY: its SNI is a camouflage (some allowed foreign
+        // site) DPI is meant to see, so splitting it hides nothing and only adds an unusual wire
+        // shape that stands out next to real browser traffic to that site.
+        if (stream.optString("security") != "tls") return false
+
         return stream.optString("network").lowercase() !in FRAGMENT_SKIP_NETWORKS
     }
 
