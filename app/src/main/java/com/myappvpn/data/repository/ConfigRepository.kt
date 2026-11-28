@@ -253,9 +253,14 @@ class ConfigRepository @Inject constructor(
      * pinged (QUIC/UDP), so it has no latency and would always sort behind every pinged VLESS
      * server and never reach the pool; the in-core observatory probes it for real once it's in.
      * Recently verified ones go first, the rest are appended (dead ones cost only probe traffic).
+     * Servers whose outbound Xray refused / panicked on ([BrokenServerRegistry]) are left out —
+     * unless that would leave nothing.
      */
     suspend fun getBalancerPool(excluded: Set<String>, limit: Int): List<ServerProfile> {
-        val all = getServersExcludingCountries(excluded)
+        val all = getServersExcludingCountries(excluded).let { list ->
+            if (BrokenServerRegistry.size == 0) list
+            else list.filterNot { BrokenServerRegistry.isBroken(it.id, it.vlessUri) }.ifEmpty { list }
+        }
         val hy2 = all.filter { it.isHysteria2 && it.consecutiveFailures < 3 }
             .sortedBy { it.score() }
             .take(HY2_POOL_RESERVE)

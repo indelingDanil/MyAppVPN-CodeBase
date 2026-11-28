@@ -35,6 +35,8 @@ import com.myappvpn.util.HotspotHelper
 import com.myappvpn.util.RussianApps
 import com.myappvpn.util.SplitTunnelPolicy
 import com.myappvpn.util.XrayConfigBuilder
+import com.myappvpn.util.XrayPoolPreflight
+import com.myappvpn.data.repository.BrokenServerRegistry
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -51,8 +53,13 @@ import javax.inject.Inject
 class MyVpnService : VpnService() {
 
     companion object {
-        private val BAD_OUTBOUND_RE = Regex("""outbound config with tag (proxy-\d+)""")
         const val TAG = "MyVpnService"
+        // Balancer pre-flight (`xray run -test` + bisection, see preflightBalancer): total time
+        // cap, per-run timeout, max runs, cached verdicts.
+        private const val PREFLIGHT_BUDGET_MS = 5_000L
+        private const val PREFLIGHT_RUN_TIMEOUT_MS = 3_000L
+        private const val PREFLIGHT_MAX_RUNS = 40
+        private const val PREFLIGHT_CACHE_SIZE = 6
         const val ACTION_CONNECT = "com.myappvpn.CONNECT"
         const val ACTION_DISCONNECT = "com.myappvpn.DISCONNECT"
         // Hot-switch to a specific server while the tunnel is up (swaps Xray outbound, keeps TUN).
@@ -2967,20 +2974,32 @@ class MyVpnService : VpnService() {
     private suspend fun startXrayInner(prepared: String): Boolean {
         var cfg = prepared
         lastTriedConfig = null
+        val isPool = XrayPoolPreflight.members(cfg).size >= 2
+        var preflightFresh = false
+        if (isPool) {
+            val (checked, fresh) = preflightBalancer(cfg, useCache = true)
+            preflightFresh = fresh
+            cfg = adoptConfig(cfg, checked)
+        }
         if (xrayManager.start(cfg)) return true
-        // Balancer: Xray names the outbound it couldn't build ("…outbound config with tag
-        // proxy-10 > …"). One malformed server must not kill the whole pool — drop it and
-        // retry. Selectors are prefix-based ("proxy-"), and the remaining tags keep their
-        // index → server-id mapping, so nothing else needs to change.
-        repeat(5) {
-            val badTag = xrayManager.lastStartError?.let { BAD_OUTBOUND_RE.find(it)?.groupValues?.get(1) }
-                ?: return@repeat
-            val pruned = removeOutbound(cfg, badTag) ?: return@repeat
-            Log.w(TAG, "Xray rejected $badTag — dropping it from the pool and retrying")
-            tagToServerId(badTag)?.let { id -> safeDb("markFailed bad outbound") { configRepository.markFailed(id) } }
-            // Keep restarts on the pruned config (callers store the config before starting).
-            if (lastXrayConfig == cfg) lastXrayConfig = pruned
-            cfg = pruned
+        // Balancer, real start failed anyway (pre-flight inconclusive / timed out, or its cached
+        // verdict is stale): Xray may name the outbound it couldn't build ("…outbound config
+        // with tag proxy-10 > …") → quarantine it (same-tag blackhole: indices, costs and
+        // fallbackTag stay valid) and retry. A panic names nothing → one fresh pre-flight.
+        if (isPool) repeat(5) {
+            val badTag = XrayPoolPreflight.namedTag(xrayManager.lastStartError)
+            val next = if (badTag != null) {
+                XrayPoolPreflight.quarantine(cfg, listOf(badTag))?.also {
+                    Log.w(TAG, "Xray rejected $badTag — quarantining it and retrying")
+                    markBrokenOutbounds(listOf(badTag))
+                }
+            } else if (xrayManager.lastStartPanicked && !preflightFresh) {
+                preflightFresh = true
+                Log.w(TAG, "Xray panicked on start: ${xrayManager.lastStartError} — re-running the pre-flight")
+                preflightBalancer(cfg, useCache = false).first
+            } else null
+            if (next == null || next == cfg) return@repeat
+            cfg = adoptConfig(cfg, next)
             if (xrayManager.start(cfg)) return true
         }
         lastTriedConfig = cfg
@@ -2990,34 +3009,89 @@ class MyVpnService : VpnService() {
         return xrayManager.start(prepareConfig(cfg))
     }
 
-    /** Removes outbound [tag] from a config; null if it isn't there or it's the last proxy. */
-    private fun removeOutbound(configJson: String, tag: String): String? = try {
-        val root = JSONObject(configJson)
-        val outs = root.getJSONArray("outbounds")
-        val kept = JSONArray()
-        var removed = false
-        var firstProxy: String? = null
-        for (i in 0 until outs.length()) {
-            val o = outs.getJSONObject(i)
-            val t = o.optString("tag")
-            if (t == tag) { removed = true; continue }
-            if (t.startsWith("proxy-") && firstProxy == null) firstProxy = t
-            kept.put(o)
-        }
-        if (!removed || firstProxy == null) null
-        else {
-            root.put("outbounds", kept)
-            // A balancer fallbackTag pointing at the dropped outbound would silently fall through
-            // to Xray's default handler — move it to a surviving proxy instead.
-            val balancers = root.optJSONObject("routing")?.optJSONArray("balancers")
-            for (i in 0 until (balancers?.length() ?: 0)) {
-                val b = balancers!!.optJSONObject(i) ?: continue
-                if (b.optString("fallbackTag") == tag) b.put("fallbackTag", firstProxy)
+    /** Switches to [next] (a rewritten [current]); restarts then keep using it. */
+    private fun adoptConfig(current: String, next: String): String {
+        if (next != current && lastXrayConfig == current) lastXrayConfig = next
+        return next
+    }
+
+    /**
+     * Balancer pre-flight verdicts by outbound-set key → members to quarantine (empty = clean).
+     * Watchdog restarts / DNS re-injections of the same pool then skip the `-test` runs.
+     */
+    private val preflightCache = object : LinkedHashMap<String, Set<String>>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Set<String>>?) = size > PREFLIGHT_CACHE_SIZE
+    }
+
+    /**
+     * Before a balancer config reaches the real start: `xray run -test` it (no sockets, no
+     * network, ~150 ms) and, if Xray refuses or panics, find the members to quarantine — named
+     * ones directly, unnamed ones (a Go panic) by bisection ([XrayPoolPreflight.findCulprits]) —
+     * so one bad server can't take the whole Auto pool down. Culprits are marked failed and kept
+     * out of the next pool ([BrokenServerRegistry]). Total time capped at [PREFLIGHT_BUDGET_MS];
+     * when it can't fix the config, the original goes on to the existing start path.
+     * Runs on starts / rebuilds only — balancer pin changes (`bo`) never start Xray — and a
+     * cached verdict skips it for a pool already checked (watchdog restarts).
+     * @return the config to start, and whether -test actually ran (false = cached verdict).
+     */
+    private suspend fun preflightBalancer(cfg: String, useCache: Boolean): Pair<String, Boolean> {
+        val key = XrayPoolPreflight.outboundsKey(cfg) ?: return cfg to false
+        if (useCache) {
+            synchronized(preflightCache) { preflightCache[key] }?.let { cached ->
+                val applied = if (cached.isEmpty()) cfg else XrayPoolPreflight.quarantine(cfg, cached) ?: cfg
+                return applied to false
             }
-            root.toString(2)
         }
-    } catch (e: Exception) {
-        null
+        val already = XrayPoolPreflight.quarantinedMembers(cfg)
+        val candidates = XrayPoolPreflight.members(cfg).filter { it !in already }
+        val job = currentCoroutineContext()[Job]
+        val startedAt = nowMs()
+        var firstError: String? = null
+        val result = withContext(Dispatchers.IO) {
+            XrayPoolPreflight.findCulprits(candidates, PREFLIGHT_MAX_RUNS) { quarantined ->
+                job?.ensureActive()
+                val left = PREFLIGHT_BUDGET_MS - (nowMs() - startedAt)
+                if (left <= 0) return@findCulprits null
+                val json = if (quarantined.isEmpty()) cfg
+                    else XrayPoolPreflight.quarantine(cfg, quarantined, requireHealthy = false) ?: return@findCulprits null
+                val run = xrayManager.testConfig(json, minOf(left, PREFLIGHT_RUN_TIMEOUT_MS))
+                if (run.timedOut || run.exitCode == null) return@findCulprits null   // can't judge
+                val err = XrayPoolPreflight.StartErrorScanner.scan(run.output).error
+                if (firstError == null && !run.ok) firstError = err ?: run.output.trim().lines().lastOrNull()
+                XrayPoolPreflight.Verdict(run.ok, XrayPoolPreflight.namedTag(err ?: run.output))
+            }
+        }
+        val ms = nowMs() - startedAt
+        val culprits = result.culprits
+        val allBad = culprits.isNotEmpty() && culprits.size >= candidates.size
+        val summary = "pre-flight (xray -test): ${result.outcome} in ${result.runs} run(s), $ms ms" +
+            (if (culprits.isNotEmpty()) ", quarantined ${culprits.joinToString(",")} of ${candidates.size}" else "") +
+            (firstError?.let { "; first error: $it" } ?: "")
+        if (result.outcome == XrayPoolPreflight.Outcome.CLEAN) Log.i(TAG, summary) else Log.w(TAG, summary)
+        // Remote testers: the dev report's Xray tail shows what was quarantined and why.
+        if (result.outcome != XrayPoolPreflight.Outcome.CLEAN) DiagLogs.xray.add("--- $summary ---")
+        if (culprits.isNotEmpty()) markBrokenOutbounds(culprits)
+        if (allBad) return cfg to true   // nothing healthy left — the existing start path reports it
+        val fixed = if (culprits.isEmpty()) cfg else XrayPoolPreflight.quarantine(cfg, culprits) ?: cfg
+        if (result.outcome == XrayPoolPreflight.Outcome.CLEAN || result.outcome == XrayPoolPreflight.Outcome.FIXED) {
+            synchronized(preflightCache) {
+                preflightCache[key] = culprits.toSet()
+                XrayPoolPreflight.outboundsKey(fixed)?.let { preflightCache[it] = emptySet() }
+            }
+        }   // inconclusive / not the pool: don't remember a verdict
+        return fixed to true
+    }
+
+    /** Config-broken pool members: mark their servers failed and keep them out of the next pool. */
+    private suspend fun markBrokenOutbounds(tags: List<String>) {
+        for (tag in tags) {
+            val id = tagToServerId(tag) ?: continue
+            safeDb("markFailed bad outbound") {
+                configRepository.markFailed(id)
+                configRepository.incrementConsecutiveFailure(id)
+                configRepository.getServerById(id)?.let { BrokenServerRegistry.add(id, it.vlessUri) }
+            }
+        }
     }
 
     private suspend fun restartXray(): Boolean {
