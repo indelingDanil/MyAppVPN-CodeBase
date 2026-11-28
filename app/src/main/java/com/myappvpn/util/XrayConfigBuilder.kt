@@ -17,6 +17,16 @@ object XrayConfigBuilder {
     const val RULE_TAG_HOTSPOT_SELF_BLOCK = "hotspot-self-block"
     const val RULE_TAG_HOTSPOT_OFFNET_BLOCK = "hotspot-offnet-block"
 
+    /** OpenFlux only: push-notification (FCM) traffic → direct, never through the bridge. */
+    const val RULE_TAG_OPENFLUX_PUSH_DOMAIN = "openflux-push-domain"
+    const val RULE_TAG_OPENFLUX_PUSH_PORT = "openflux-push-port"
+    internal val PUSH_DIRECT_DOMAINS = listOf(
+        "domain:mtalk.google.com",
+        "regexp:^alt[0-9]+-mtalk\\.google\\.com$",
+        "domain:mtalk4.google.com",
+    )
+    internal const val PUSH_DIRECT_PORTS = "5228-5230"
+
     /**
      * Placeholder listen path of the API inbound in config TEMPLATES. The VPN service always
      * rewrites it to the real socket in the app's private files dir (MyVpnService.prepareConfig).
@@ -508,6 +518,26 @@ object XrayConfigBuilder {
                     put("type", "field")
                     put("outboundTag", "direct")
                     put("ip", JSONArray().apply { put("geoip:private") })
+                })
+                // Push notifications (Google FCM) → direct, bypassing the bridge: the exit only
+                // dials 80/443, FCM lives on mtalk.google.com:5228-5230 (443 only as a rare
+                // fallback), so under the chain no app ever got a push. Two rules (Xray ANDs the
+                // fields of one rule): sniffed FCM host names on any port, and any TCP to
+                // 5228-5230 (IP-only FCM sockets, OEM push on the same ports). Our own package is
+                // outside the TUN, so these freedom sockets can't loop back into it.
+                put(JSONObject().apply {
+                    put("type", "field")
+                    put("ruleTag", RULE_TAG_OPENFLUX_PUSH_DOMAIN)
+                    put("network", "tcp")
+                    put("domain", JSONArray().apply { PUSH_DIRECT_DOMAINS.forEach { put(it) } })
+                    put("outboundTag", "direct")
+                })
+                put(JSONObject().apply {
+                    put("type", "field")
+                    put("ruleTag", RULE_TAG_OPENFLUX_PUSH_PORT)
+                    put("network", "tcp")
+                    put("port", PUSH_DIRECT_PORTS)
+                    put("outboundTag", "direct")
                 })
                 // The bridge is TCP-only: drop UDP immediately (QUIC → TCP fallback).
                 put(JSONObject().apply {
