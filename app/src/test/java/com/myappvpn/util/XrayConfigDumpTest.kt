@@ -164,6 +164,14 @@ class XrayConfigDumpTest {
         val dirtyPool = VlessUriParser.parseSubscription(dirty).map { it.first }
         assertTrue(dirtyPool.size == 4)
         dump("54_balancer_bad_links_filtered", prepare(XrayConfigBuilder.buildBalancer(dirtyPool), fragment = false, withDns = true))
+
+        // 2.4.0 balancer: quarantined members first in the pool (first outbound = a real server,
+        // fallback skips blackholes) + an opt-in probe group (spare-N members, two selectors).
+        val plain = com.myappvpn.data.model.VlessConfig(uuid = XrayTestFixtures.UUID, address = "8.8.4.4", port = 80, security = "none")
+        val groupPool = listOf(plain, plain) + mixed
+        dump("56_balancer_blackholes_probe_group", prepare(XrayConfigBuilder.buildBalancer(groupPool,
+            hints = XrayConfigBuilder.BalancerHints(fallbackIndex = 0, verifiedIndices = setOf(2, 3), probeGroupSize = 5)),
+            fragment = true, withDns = true))
         dump("55_single_xhttp_bad_mode_auto", prepare(XrayConfigBuilder.build(p(x.XHTTP_BAD_MODE)), fragment = false, withDns = false))
 
         // Review R1: links with values Xray 26.11.9 panics on / refuses before the fix (spiderX

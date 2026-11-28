@@ -66,7 +66,7 @@ class XrayConfigBuilderTest {
 
     @Test
     fun fragmentOn_single_addsTcpMaskAndNoHelperOutbound() {
-        val root = JSONObject(XrayConfigBuilder.build(cfg(REALITY_VISION)))
+        val root = JSONObject(XrayConfigBuilder.build(cfg(TLS_WS)))
         assertEquals(1, XrayConfigBuilder.applyTlsFragment(root, true))
         val proxy = outbound(root, "proxy")
         val masks = fragmentMasks(proxy)
@@ -84,6 +84,18 @@ class XrayConfigBuilderTest {
     }
 
     @Test
+    fun fragment_skipsReality_andStripsOurOldMaskFromIt() {
+        val root = JSONObject(XrayConfigBuilder.build(cfg(REALITY_VISION)))
+        assertEquals(0, XrayConfigBuilder.applyTlsFragment(root, true))
+        assertTrue(fragmentMasks(outbound(root, "proxy")).isEmpty())
+        // A REALITY outbound fragmented by an older build loses our mask on re-prepare.
+        outbound(root, "proxy").getJSONObject("streamSettings").put("finalmask", JSONObject(
+            """{"tcp":[{"type":"fragment","settings":{"packets":"tlshello","length":"200-100","delay":"20-10"}}]}"""))
+        assertEquals(0, XrayConfigBuilder.applyTlsFragment(root, true))
+        assertFalse(outbound(root, "proxy").getJSONObject("streamSettings").has("finalmask"))
+    }
+
+    @Test
     fun fragment_isIdempotent_andOffRemovesIt() {
         val root = JSONObject(XrayConfigBuilder.build(cfg(TLS_WS)))
         XrayConfigBuilder.applyTlsFragment(root, true)
@@ -96,8 +108,8 @@ class XrayConfigBuilderTest {
     @Test
     fun fragment_keepsHysteriaUntouched_andOtherMasks() {
         val root = JSONObject(XrayConfigBuilder.buildBalancer(listOf(cfg(REALITY_VISION), cfg(HY2_SALAMANDER), cfg(XHTTP_EXTRA_LINK))))
-        assertEquals(2, XrayConfigBuilder.applyTlsFragment(root, true))
-        assertEquals(1, fragmentMasks(outbound(root, "proxy-0")).size)
+        assertEquals(1, XrayConfigBuilder.applyTlsFragment(root, true))
+        assertEquals(0, fragmentMasks(outbound(root, "proxy-0")).size)
         assertEquals(0, fragmentMasks(outbound(root, "proxy-1")).size)
         assertEquals(1, fragmentMasks(outbound(root, "proxy-2")).size)
         val hyFm = outbound(root, "proxy-1").getJSONObject("streamSettings").getJSONObject("finalmask")

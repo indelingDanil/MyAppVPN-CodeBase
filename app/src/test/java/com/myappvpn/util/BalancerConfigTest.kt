@@ -52,11 +52,11 @@ class BalancerConfigTest {
         assertEquals("proxy-", bo.getJSONArray("subjectSelector").getString(0))
         val p = bo.getJSONObject("pingConfig")
         assertEquals(setOf("destination", "connectivity", "interval", "sampling", "timeout", "httpMethod"), p.keys().asSequence().toSet())
-        assertEquals(XrayConfigBuilder.TELEGRAM_PROBE_URL, p.getString("destination"))
+        assertEquals("https://www.gstatic.com/generate_204", p.getString("destination"))
         assertEquals("https://ya.ru/", p.getString("connectivity"))
-        assertEquals("1m", p.getString("interval"))
-        assertEquals(4, p.getInt("sampling"))
-        assertEquals("4s", p.getString("timeout"))
+        assertEquals("2m", p.getString("interval"))
+        assertEquals(3, p.getInt("sampling"))
+        assertEquals("8s", p.getString("timeout"))
         assertEquals("HEAD", p.getString("httpMethod"))
     }
 
@@ -69,8 +69,8 @@ class BalancerConfigTest {
         assertEquals("leastLoad", st.getString("type"))
         val s = st.getJSONObject("settings")
         assertEquals(1, s.getInt("expected"))
-        assertEquals("2s", s.getString("maxRTT"))
-        assertEquals(0.25, s.getDouble("tolerance"), 1e-9)
+        assertEquals("4s", s.getString("maxRTT"))
+        assertEquals(0.5, s.getDouble("tolerance"), 1e-9)
         assertFalse("baselines would randomize the exit among near-equal nodes", s.has("baselines"))
     }
 
@@ -112,6 +112,85 @@ class BalancerConfigTest {
             hints = XrayConfigBuilder.BalancerHints(fallbackIndex = 7, verifiedIndices = setOf(0, 1)))))
         assertEquals("proxy-0", b.getString("fallbackTag"))
         assertNull(b.getJSONObject("strategy").getJSONObject("settings").optJSONArray("costs"))
+    }
+
+    // ── quarantine blackholes never become fallback / default handler ──
+
+    /** Plaintext VLESS to a public IP: the builder refuses it → same-tag quarantine blackhole. */
+    private val bad = VlessConfig(uuid = XrayTestFixtures.UUID, address = "8.8.4.4", port = 80, security = "none")
+
+    @Test
+    fun fallback_skipsBlackholes_hintedOrDefault() {
+        val pool = listOf(bad, bad, cfg(TLS_WS), cfg(REALITY_VISION))
+        val json = XrayConfigBuilder.buildBalancer(pool)
+        assertEquals(setOf("proxy-0", "proxy-1"), XrayConfigBuilder.blackholeMemberTags(json))
+        assertEquals("proxy-2", balancer(JSONObject(json)).getString("fallbackTag"))
+        // A hinted fallback that is a blackhole is ignored too.
+        val hinted = XrayConfigBuilder.buildBalancer(pool, hints = XrayConfigBuilder.BalancerHints(fallbackIndex = 1))
+        assertEquals("proxy-2", balancer(JSONObject(hinted)).getString("fallbackTag"))
+        val ok = XrayConfigBuilder.buildBalancer(pool, hints = XrayConfigBuilder.BalancerHints(fallbackIndex = 3))
+        assertEquals("proxy-3", balancer(JSONObject(ok)).getString("fallbackTag"))
+    }
+
+    @Test
+    fun defaultHandler_firstOutboundIsARealServer_tagsUnchanged() {
+        val root = JSONObject(XrayConfigBuilder.buildBalancer(listOf(bad, cfg(TLS_WS), cfg(REALITY_VISION))))
+        val outs = root.getJSONArray("outbounds")
+        val first = outs.getJSONObject(0)
+        assertEquals("proxy-1", first.getString("tag"))
+        assertFalse(first.getString("protocol") == "blackhole")
+        assertEquals(listOf("proxy-1", "proxy-0", "proxy-2"), (0 until 3).map { outs.getJSONObject(it).getString("tag") })
+    }
+
+    @Test
+    fun allBlackholes_fallbackProxy0_noHealthyFound() {
+        val json = XrayConfigBuilder.buildBalancer(listOf(bad, bad))
+        assertEquals("proxy-0", balancer(JSONObject(json)).getString("fallbackTag"))
+        assertEquals(setOf("proxy-0", "proxy-1"), XrayConfigBuilder.blackholeMemberTags(json))
+        assertTrue(XrayConfigBuilder.blackholeMemberTags("not json").isEmpty())
+        assertTrue(XrayConfigBuilder.blackholeMemberTags(XrayConfigBuilder.buildBalancer(pool)).isEmpty())
+    }
+
+    @Test
+    fun blackholeMemberTags_seesPreflightQuarantine() {
+        val q = XrayPoolPreflight.quarantine(XrayConfigBuilder.buildBalancer(pool), listOf("proxy-3"))!!
+        assertEquals(setOf("proxy-3"), XrayConfigBuilder.blackholeMemberTags(q))
+    }
+
+    // ── probe group (opt-in) ──
+
+    @Test
+    fun memberTag_andIndex_roundTrip() {
+        assertEquals("proxy-3", XrayConfigBuilder.memberTag(3))
+        assertEquals("proxy-3", XrayConfigBuilder.memberTag(3, probeGroupSize = 10))
+        assertEquals("spare-12", XrayConfigBuilder.memberTag(12, probeGroupSize = 10))
+        assertEquals(3, XrayConfigBuilder.memberIndex("proxy-3"))
+        assertEquals(12, XrayConfigBuilder.memberIndex("spare-12"))
+        assertNull(XrayConfigBuilder.memberIndex("direct"))
+        assertNull(XrayConfigBuilder.memberIndex("proxy-x"))
+        assertNull(XrayConfigBuilder.memberIndex("proxy"))
+        assertNull(XrayConfigBuilder.memberIndex(null))
+    }
+
+    @Test
+    fun probeGroup_observesOnlyFirstN_restAreSparePinnableMembers() {
+        val big = List(14) { if (it % 2 == 0) cfg(REALITY_VISION) else cfg(HY2_SALAMANDER) }
+        val hints = XrayConfigBuilder.BalancerHints(fallbackIndex = 12, verifiedIndices = emptySet(), probeGroupSize = 10)
+        val root = JSONObject(XrayConfigBuilder.buildBalancer(big, hints = hints))
+        val tags = root.getJSONArray("outbounds").let { o -> (0 until o.length()).map { o.getJSONObject(it).getString("tag") } }
+        assertEquals((0 until 10).map { "proxy-$it" } + (10 until 14).map { "spare-$it" }, tags.take(14))
+        // Observatory selector "proxy-" (plain prefix, Xray outbound.Manager.Select) can't hit "spare-".
+        val observed = tags.filter { it.startsWith(root.getJSONObject("burstObservatory").getJSONArray("subjectSelector").getString(0)) }
+        assertEquals(10, observed.size)
+        val b = balancer(root)
+        assertEquals(listOf("proxy-", "spare-"), b.getJSONArray("selector").let { s -> (0 until s.length()).map { s.getString(it) } })
+        assertEquals("spare-12", b.getString("fallbackTag"))
+        // Costs only for observed members (spares are never ranked).
+        val hit = costs(b).keys.flatMap { m -> tags.filter { Regex(m).containsMatchIn(it) } }
+        assertTrue(hit.isNotEmpty() && hit.all { it.startsWith("proxy-") })
+        // Group ≥ pool size: no split.
+        val small = JSONObject(XrayConfigBuilder.buildBalancer(pool, hints = XrayConfigBuilder.BalancerHints(probeGroupSize = 10)))
+        assertEquals(listOf("proxy-"), balancer(small).getJSONArray("selector").let { s -> (0 until s.length()).map { s.getString(it) } })
     }
 
     @Test
