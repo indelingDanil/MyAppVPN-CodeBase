@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.room.Room
 import com.myappvpn.data.db.AppDatabase
 import com.myappvpn.data.db.ServerDao
+import com.myappvpn.data.db.ServerHealthDao
+import com.myappvpn.data.repository.RoomServerHealthLedger
+import com.myappvpn.data.repository.ServerHealthLedger
 import com.myappvpn.data.remote.GithubApiService
 import com.myappvpn.data.remote.PublicOnlyDns
 import com.myappvpn.data.remote.SubscriptionFetcher
@@ -74,11 +77,20 @@ object AppModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, "myappvpn.db")
-            .addMigrations(AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6)
+            // Real migrations for every known version (user data kept); the destructive fallback
+            // only covers versions with no path (pre-v4 / downgrades).
+            .addMigrations(*AppDatabase.ALL_MIGRATIONS)
             .fallbackToDestructiveMigration()
             .build()
 
     @Provides
     @Singleton
     fun provideServerDao(db: AppDatabase): ServerDao = db.serverDao()
+
+    @Provides
+    fun provideServerHealthDao(db: AppDatabase): ServerHealthDao = db.serverHealthDao()
+
+    @Provides
+    @Singleton
+    fun provideServerHealthLedger(impl: RoomServerHealthLedger): ServerHealthLedger = impl
 }

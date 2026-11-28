@@ -34,7 +34,16 @@ data class ServerProfile(
     // DB v6: share-link protocol — "vless" (every row from before v6), "hysteria2" (QUIC/UDP),
     // "trojan" / "shadowsocks" (TCP: pinged + probed like VLESS). Plain TEXT column — no migration.
     val protocol: String = VlessConfig.PROTOCOL_VLESS,
+    // DB v7: position in the source subscriptions at the last refresh (0 = first server of the
+    // first built-in list; user-added subscriptions follow, in their own order). The bot ranks
+    // its list best-first, so this is the primary Auto-pool order. [UNRANKED] until a refresh.
+    val subRank: Int = UNRANKED,
 ) {
+    companion object {
+        /** subRank of rows not (yet) ranked by a refresh — sorts after every ranked server. */
+        const val UNRANKED = 1_000_000
+    }
+
     /** Hysteria2 runs over QUIC/UDP: TCP pings and TLS-over-TCP probes don't apply to it. */
     val isHysteria2: Boolean get() = protocol == VlessConfig.PROTOCOL_HYSTERIA2
 
