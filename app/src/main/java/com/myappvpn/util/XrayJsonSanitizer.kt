@@ -120,7 +120,8 @@ object XrayJsonSanitizer {
      * an xhttpSettings sanitized like `extra` (without a nested downloadSettings). Anything off → null.
      */
     private fun downloadSettings(src: JSONObject): JSONObject? {
-        val address = (src.opt("address") as? String)?.trim()?.takeIf { HOST.matches(it) } ?: return null
+        // A real Address (infra/conf common.go): no `env:NAME`, only host name / IPv4 / IPv6.
+        val address = XrayParamValidators.serverAddress(src.opt("address") as? String) ?: return null
         val port = number(src.opt("port"))?.takeIf { it in 1..65535 } ?: return null
         val network = (src.opt("network") as? String)?.lowercase() ?: "xhttp"
         if (network != "xhttp" && network != "splithttp") return null
@@ -132,7 +133,7 @@ object XrayJsonSanitizer {
                 out.put("tlsSettings", JSONObject().apply {
                     (t.opt("serverName") as? String)?.takeIf { HOST.matches(it) }?.let { put("serverName", it) }
                     fingerprint(t.opt("fingerprint"))?.let { put("fingerprint", it) }
-                    stringList(t.opt("alpn"))?.let { put("alpn", it) }
+                    alpnList(t.opt("alpn"))?.let { put("alpn", it) }
                     XrayParamValidators.certPins(t.opt("pinnedPeerCertSha256") as? String)
                         .takeIf { it.isNotEmpty() }?.let { put("pinnedPeerCertSha256", it) }
                     XrayParamValidators.peerNames(t.opt("verifyPeerCertByName") as? String)
@@ -231,6 +232,32 @@ object XrayJsonSanitizer {
         return MaskResult.Ok(out.takeIf { it.length() > 0 })
     }
 
+    /**
+     * Hysteria2 finalmask `udp` masks (share-link `fm` or JSON finalmask) — the [finalMask] rules
+     * applied to a QUIC transport: one `salamander` (validated, gecko `packetSize` kept) →
+     * Ok({password[, packetSize]}); none → Ok(null); client-only masks (udphop / noise / filter)
+     * dropped; a server-paired mask (realm / xdns / xicmp / sudoku / header-custom), mkcp-legacy,
+     * an unknown type, an invalid salamander or more than one salamander → [MaskResult.Unsupported]
+     * (the server only answers through exactly those masks — drop it rather than keep a dead row).
+     */
+    fun hysteriaUdpMasks(udp: JSONArray?): MaskResult {
+        var salamander: JSONObject? = null
+        for (i in 0 until (udp?.length() ?: 0)) {
+            val m = udp!!.optJSONObject(i) ?: continue
+            val type = m.optString("type").lowercase()
+            when (type) {
+                "salamander" -> {
+                    if (salamander != null) return MaskResult.Unsupported(type)
+                    salamander = salamander(m.optJSONObject("settings") ?: JSONObject())
+                        ?: return MaskResult.Unsupported(type)
+                }
+                in CLIENT_ONLY_DROPPED -> Unit
+                else -> return MaskResult.Unsupported(type)
+            }
+        }
+        return MaskResult.Ok(salamander)
+    }
+
     private fun maskOf(type: String, settings: JSONObject): JSONObject =
         JSONObject().put("type", type).put("settings", settings)
 
@@ -258,20 +285,43 @@ object XrayJsonSanitizer {
             }
             else -> return null
         }
-        val lengths = rangeList(s.opt("lengths")) ?: return null
-        val delays = rangeList(s.opt("delays")) ?: return null
+        val lengths = rangeList(s.opt("lengths"))?.let(::ascendingList) ?: return null
+        val delays = rangeList(s.opt("delays"))?.let(::ascendingList) ?: return null
         if (lengths.length() > 0) {
             if (rangeMin(lengths.get(lengths.length() - 1)) == 0L) return null
             out.put("lengths", lengths)
         } else {
-            val len = range(s.opt("length")) ?: return null
+            val len = range(s.opt("length"))?.let(::ascending) ?: return null
             if (rangeMin(len) == 0L) return null
             out.put("length", len)
         }
         if (delays.length() > 0) out.put("delays", delays)
-        else if (s.has("delay")) out.put("delay", range(s.opt("delay")) ?: return null)
-        if (s.has("maxSplit")) out.put("maxSplit", range(s.opt("maxSplit")) ?: return null)
+        else if (s.has("delay")) out.put("delay", range(s.opt("delay"))?.let(::ascending) ?: return null)
+        if (s.has("maxSplit")) out.put("maxSplit", range(s.opt("maxSplit"))?.let(::ascending) ?: return null)
         return out
+    }
+
+    /**
+     * A [range] value in its ascending spelling: "200-100" → "100-200", "7-7" → 7 (Xray orders
+     * Int32Range itself, so this is semantically neutral). Every fragment mask that comes from a
+     * server (link `fm`, Xray-JSON finalmask / dialerProxy fragment) passes [fragment], so its
+     * ranges are NEVER descending — XrayConfigBuilder's own "Обход DPI" mask uses descending ranges
+     * precisely so it can be told apart from a server mask with the same values.
+     */
+    private fun ascending(v: Any): Any {
+        if (v !is String) return v
+        val (a, b) = rangeBounds(v) ?: return v
+        return if (a == b) a else "${minOf(a, b)}-${maxOf(a, b)}"
+    }
+
+    private fun ascendingList(arr: JSONArray): JSONArray =
+        JSONArray().apply { for (i in 0 until arr.length()) put(ascending(arr.get(i))) }
+
+    /** True if [v] is a "max-min" range string (never produced by [fragment]). */
+    fun isDescendingRange(v: Any?): Boolean {
+        if (v !is String) return false
+        val (a, b) = rangeBounds(v.trim()) ?: return false
+        return a > b
     }
 
     private val MKCP_HEADERS = setOf("dns", "dtls", "srtp", "utp", "wechat", "wireguard")
@@ -361,11 +411,14 @@ object XrayJsonSanitizer {
     private fun fingerprint(v: Any?): String? =
         (v as? String)?.lowercase()?.takeIf { it in XrayParamValidators.KNOWN_FINGERPRINTS }
 
-    private fun stringList(v: Any?): JSONArray? {
-        val arr = v as? JSONArray ?: return null
-        val out = JSONArray()
-        for (i in 0 until arr.length()) (arr.opt(i) as? String)?.takeIf { it.isNotBlank() }?.let { out.put(it) }
-        return out.takeIf { it.length() > 0 }
+    /** `alpn` (array or comma string) → validated JSON array (XrayParamValidators.alpn); null if empty. */
+    private fun alpnList(v: Any?): JSONArray? {
+        val raw = when (v) {
+            is JSONArray -> (0 until v.length()).map { v.opt(it) as? String }
+            is String -> listOf(v)
+            else -> return null
+        }
+        return XrayParamValidators.alpn(raw).takeIf { it.isNotEmpty() }?.let { JSONArray(it) }
     }
 
     /** Non-blank string that parses as a JSON object → the object; anything else → null. */

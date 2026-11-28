@@ -99,15 +99,17 @@ object TransportSettings {
                 val reality = stream.optJSONObject("realitySettings") ?: JSONObject().also {
                     stream.put("realitySettings", it)
                 }
-                reality.put("spiderX", config.spiderX.ifEmpty { "/" })
+                // Re-validated at emission too: a spiderX Go's url.Parse rejects PANICS Xray.
+                reality.put("spiderX", XrayParamValidators.realitySpiderX(config.spiderX))
                 if (config.mldsa65Verify.isNotEmpty()) reality.put("mldsa65Verify", config.mldsa65Verify)
             }
             "tls" -> {
                 val tls = stream.optJSONObject("tlsSettings") ?: JSONObject().also {
                     stream.put("tlsSettings", it)
                 }
-                if (config.alpn.isNotEmpty()) {
-                    tls.put("alpn", JSONArray().apply { config.alpn.forEach { put(it) } })
+                val alpn = XrayParamValidators.alpn(config.alpn)
+                if (alpn.isNotEmpty()) {
+                    tls.put("alpn", JSONArray().apply { alpn.forEach { put(it) } })
                 }
                 // `allowInsecure` is gone from Xray (whole config refused): pcs / vcn replace it.
                 if (config.pinnedPeerCertSha256.isNotEmpty()) tls.put("pinnedPeerCertSha256", config.pinnedPeerCertSha256)

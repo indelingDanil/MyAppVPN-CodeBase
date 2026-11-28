@@ -152,6 +152,48 @@ class XrayConfigDumpTest {
         assertTrue(dirtyPool.size == 4)
         dump("54_balancer_bad_links_filtered", prepare(XrayConfigBuilder.buildBalancer(dirtyPool), fragment = false, withDns = true))
         dump("55_single_xhttp_bad_mode_auto", prepare(XrayConfigBuilder.build(p(x.XHTTP_BAD_MODE)), fragment = false, withDns = false))
+
+        // Review R1: links with values Xray 26.11.9 panics on / refuses before the fix (spiderX
+        // "/100%" or with a control byte → nil-pointer panic; alpn with fromMitm → config refused),
+        // a gecko salamander, a provider fm equal to the "Обход DPI" mask, an uppercase scheme, a
+        // JSON outbound with a bad spiderX/alpn, and a raw outbound the guard quarantines.
+        val reality = "vless://${XrayTestFixtures.UUID}@203.0.113.7:443?security=reality&sni=www.microsoft.com" +
+            "&pbk=${XrayTestFixtures.PBK}&sid=ab&type=tcp"
+        val sameFm = "{\"tcp\":[{\"type\":\"fragment\",\"settings\":{\"packets\":\"tlshello\",\"length\":\"100-200\",\"delay\":\"10-20\"}}]}"
+        val geckoFm = "{\"udp\":[{\"type\":\"salamander\",\"settings\":{\"password\":\"pw\",\"packetSize\":\"100-1200\"}}]}"
+        val r1 = listOf(
+            "60_r1_spiderx_bad_escape" to "$reality&spx=%2F100%25#spx1",
+            "61_r1_spiderx_ctl" to "$reality&spx=%2F%01#spx2",
+            "62_r1_alpn_frommitm" to "vless://${XrayTestFixtures.UUID}@tls.example.com:443?security=tls&sni=tls.example.com" +
+                "&type=ws&alpn=h2,fromMitm,H2#alpn",
+            "63_r1_trojan_alpn_frommitm" to "trojan://pw@t.example.com:443?alpn=fromMitm,http%2F1.1#t",
+            "64_r1_hy2_gecko" to "hysteria2://pw@hy.example.com:443/?sni=hy.example.com&alpn=h3,fromMitm&fm=${x.enc(geckoFm)}#gecko",
+            "65_r1_fm_same_as_dpi" to "vless://${XrayTestFixtures.UUID}@fm.example.com:443?security=tls&sni=fm.example.com" +
+                "&type=ws&fm=${x.enc(sameFm)}#fm-same",
+            "66_r1_uppercase_scheme" to x.REALITY_VISION.replaceFirst("vless://", "VLESS://"),
+        )
+        for ((name, uri) in r1) dump(name, prepare(XrayConfigBuilder.build(p(uri)), fragment = true, withDns = false))
+        val jsonReality = XrayJsonFixtures.realityStream()
+        jsonReality.getJSONObject("realitySettings").put("spiderX", "/a%zz")
+        val jsonWs = XrayJsonFixtures.tlsWsStream("v.example.com")
+        jsonWs.getJSONObject("tlsSettings").put("alpn", org.json.JSONArray().put("h2").put("fromMitm"))
+        val hy = XrayJsonFixtures.hysteriaOutbound("hy2.example.com")
+        hy.getJSONObject("streamSettings").getJSONObject("finalmask").getJSONArray("udp").getJSONObject(0)
+            .getJSONObject("settings").put("packetSize", 1200)
+        val jsonPool = VlessUriParser.parseSubscription(org.json.JSONArray()
+            .put(XrayJsonFixtures.fullConfig("j1", XrayJsonFixtures.vlessOutbound("203.0.113.9", jsonReality)))
+            .put(XrayJsonFixtures.fullConfig("j2", XrayJsonFixtures.vlessOutbound("v.example.com", jsonWs)))
+            .put(XrayJsonFixtures.fullConfig("j3", hy)).toString()).map { it.first }
+        assertTrue(jsonPool.size == 3)
+        val badRaw = JSONObject(XrayConfigBuilder.buildProxyOutbound(p(x.TLS_WS)).toString()).apply {
+            remove("tag")
+            getJSONObject("streamSettings").getJSONObject("tlsSettings")
+                .put("alpn", org.json.JSONArray().put("h2").put("fromMitm"))
+        }
+        val quarantined = p(x.TLS_WS).copy(rawOutbound = badRaw.toString())
+        val r1Pool = r1.map { p(it.second) } + jsonPool + quarantined + p(x.REALITY_VISION)
+        dump("67_r1_balancer", prepare(XrayConfigBuilder.buildBalancer(r1Pool), fragment = false, withDns = false))
+        dump("68_r1_balancer_fragment_dns", prepare(XrayConfigBuilder.buildBalancer(r1Pool), fragment = true, withDns = true))
     }
 
     /**

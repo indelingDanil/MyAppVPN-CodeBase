@@ -38,8 +38,10 @@ import org.json.JSONTokener
  *
  * The result per server is (config with [VlessConfig.rawOutbound], canonical outbound JSON). The
  * JSON (sorted keys, no tag) is stored as the profile's `vlessUri`; [VlessUriParser.parse] routes it
- * back here ([parseStored]), so it is re-validated on every connect like a link, and its identity
- * ([identityKey]) is that canonical JSON — the same outbound under another `remarks` is one server.
+ * back here ([parseStored]), so it is re-validated on every connect like a link. Its identity
+ * ([identityKey]) is the canonical set of validated server fields read back from that JSON — not
+ * the JSON text itself, so builder changes don't reshuffle ids; the same outbound under another
+ * `remarks` is one server.
  */
 object XrayJsonImporter {
 
@@ -79,12 +81,21 @@ object XrayJsonImporter {
 
     /** A stored canonical outbound (profile `vlessUri`) → config; re-validated. null = unusable. */
     fun parseStored(json: String): VlessConfig? = runCatching {
-        importOutbound(JSONObject(json.trim()), siblings = null, name = "")?.first
+        importOutbound(JSONObject(json.trim()), siblings = null, name = "")?.config
     }.getOrNull()
 
-    /** Identity of a stored outbound: its canonical JSON (key order / whitespace independent). */
+    /**
+     * Identity of a stored outbound — what [VlessUriParser.stableId] hashes. It is the canonical
+     * form of the VALIDATED server fields the importer reads back from [json] (protocol, address,
+     * port, credentials, the link-equivalent stream fields — see [identityOf]), NOT the builder's
+     * emitted JSON: a later change to how XrayConfigBuilder spells an outbound (a new default, a
+     * different key layout) therefore keeps every JSON server's id, stats and pin. Key order,
+     * whitespace and `remarks` don't matter. Unusable JSON → null (stableId falls back to md5 of
+     * the raw text).
+     */
     fun identityKey(json: String): String? = runCatching {
-        "xray-json:" + canonical(JSONObject(json.trim()))
+        val imported = importOutbound(JSONObject(json.trim()), siblings = null, name = "") ?: return null
+        "xray-json:" + canonical(imported.identity)
     }.getOrNull()
 
     // ── config / outbound selection ──────────────────────────────────────────────────────────
@@ -97,16 +108,22 @@ object XrayJsonImporter {
             val proxy = list.firstOrNull { it.optString("tag") == PROXY_TAG && protocolOf(it) in PROXY_PROTOCOLS }
                 ?: list.firstOrNull { protocolOf(it) in PROXY_PROTOCOLS }
                 ?: return null
-            return importOutbound(proxy, outbounds, name)
+            return importOutbound(proxy, outbounds, name)?.let { it.config to it.json }
         }
-        if (item.has("protocol")) return importOutbound(item, siblings = null, name = name)
+        if (item.has("protocol")) return importOutbound(item, siblings = null, name = name)?.let { it.config to it.json }
         return null
     }
 
     private fun protocolOf(o: JSONObject): String = (o.opt("protocol") as? String)?.trim()?.lowercase().orEmpty()
 
-    /** One outbound → (validated config, canonical sanitized outbound JSON); null = rejected. */
-    private fun importOutbound(o: JSONObject, siblings: JSONArray?, name: String): Pair<VlessConfig, String>? {
+    /**
+     * One imported outbound: the validated [config], its canonical regenerated outbound [json]
+     * (what is stored and emitted) and its [identity] (see [identityKey]).
+     */
+    private class Imported(val config: VlessConfig, val json: String, val identity: JSONObject)
+
+    /** One outbound → validated config + canonical sanitized outbound JSON + identity; null = rejected. */
+    private fun importOutbound(o: JSONObject, siblings: JSONArray?, name: String): Imported? {
         val protocol = protocolOf(o)
         val settings = o.optJSONObject("settings") ?: JSONObject()
         val stream = o.optJSONObject("streamSettings") ?: JSONObject()
@@ -118,7 +135,47 @@ object XrayJsonImporter {
         }
         outbound.remove("tag")
         val json = canonical(outbound)
-        return config.copy(name = name, rawOutbound = json) to json
+        return Imported(config.copy(name = name, rawOutbound = json), json, identityOf(config, outbound))
+    }
+
+    /**
+     * Builder-independent identity of a validated server: protocol, lowercased address, port, the
+     * credentials, and every link-equivalent field of [c] (JSON fragments in canonical form). Only
+     * non-default values are included, so adding a field to VlessConfig later changes no id. VMess
+     * keeps its id / security only in the outbound's `settings` — which the importer itself builds
+     * from validated values (not XrayConfigBuilder), so its user entry is taken from there.
+     */
+    private fun identityOf(c: VlessConfig, outbound: JSONObject): JSONObject {
+        val id = JSONObject()
+        fun s(k: String, v: String) { if (v.isNotEmpty()) id.put(k, v) }
+        fun n(k: String, v: Int) { if (v != 0) id.put(k, v) }
+        fun j(k: String, v: String) {
+            if (v.isNotEmpty()) id.put(k, XrayJsonSanitizer.parseJsonObject(v)?.let { canonical(it) } ?: v)
+        }
+        s("protocol", c.protocol)
+        s("address", c.address.lowercase())
+        n("port", c.port)
+        s("uuid", c.uuid); s("flow", c.flow); s("encryption", c.encryption.takeIf { it != "none" }.orEmpty())
+        s("password", c.password); s("ssMethod", c.ssMethod)
+        if (c.protocol == VlessConfig.PROTOCOL_VMESS) {
+            outbound.optJSONObject("settings")?.optJSONArray("vnext")?.optJSONObject(0)
+                ?.optJSONArray("users")?.optJSONObject(0)?.let { u ->
+                    s("vmessId", u.optString("id")); s("vmessSecurity", u.optString("security"))
+                }
+        }
+        s("security", c.security); s("transport", c.transport); s("sni", c.sni)
+        s("publicKey", c.publicKey); s("shortId", c.shortId); s("fingerprint", c.fingerprint)
+        s("path", c.wsPath); s("serviceName", c.grpcServiceName); s("host", c.host)
+        s("alpn", c.alpn.joinToString(",")); s("spiderX", c.spiderX.takeIf { it != "/" }.orEmpty())   // "" = "/"
+        s("headerType", c.headerType)
+        s("mode", c.xhttpMode); j("extra", c.xhttpExtra)
+        s("pcs", c.pinnedPeerCertSha256); s("vcn", c.verifyPeerCertByName); s("ech", c.echConfigList)
+        s("pqv", c.mldsa65Verify); s("authority", c.grpcAuthority)
+        n("mtu", c.kcpMtu); n("tti", c.kcpTti); s("seed", c.kcpSeed); j("fm", c.finalMask)
+        s("hyAuth", c.hyAuth); s("hyPin", c.hyPinSha256); s("hyObfs", c.hyObfsPassword)
+        s("hyObfsPacketSize", c.hyObfsPacketSize); s("hyCongestion", c.hyCongestion)
+        n("hyMaxIdle", c.hyMaxIdleTimeout); n("hyKeepAlive", c.hyKeepAlivePeriod)
+        return id
     }
 
     // ── VLESS / VMess / Trojan / Shadowsocks ─────────────────────────────────────────────────
@@ -409,16 +466,11 @@ object XrayJsonImporter {
 
     private val VMESS_SECURITY = setOf("auto", "aes-128-gcm", "chacha20-poly1305")
     private val XHTTP_OWN_KEYS = setOf("path", "host", "mode", "extra")
-    private val HOST = Regex("""^[A-Za-z0-9._\-:]{1,253}$""")
-
     /** VLESS/VMess `id` as Xray uuid.ParseString accepts it (shared with the share-link parser). */
     private fun userId(v: Any?): String? = XrayParamValidators.userId(v as? String)
 
-    /** Address: hostname / IPv4 / IPv6 (brackets stripped). */
-    private fun host(v: Any?): String? {
-        val s = (v as? String)?.trim()?.removePrefix("[")?.removeSuffix("]") ?: return null
-        return s.takeIf { HOST.matches(it) && !it.startsWith("-") && !it.startsWith(".") }
-    }
+    /** Address: hostname / IPv4 / IPv6 (brackets stripped) / IDN → punycode; no `env:` (shared with links). */
+    private fun host(v: Any?): String? = XrayParamValidators.serverAddress(v as? String)
 
     private fun port(v: Any?): Int? = when (v) {
         is Number -> v.toDouble().takeIf { it == Math.floor(it) }?.toInt()

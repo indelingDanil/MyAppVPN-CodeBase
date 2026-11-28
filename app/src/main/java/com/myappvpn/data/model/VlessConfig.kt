@@ -49,6 +49,7 @@ data class VlessConfig(
     val hyAuth: String = "",              // userinfo of hysteria2://AUTH@… (URL-decoded; "user:pass" kept whole)
     val hyPinSha256: String = "",         // `pinSHA256` — lowercase hex, colons stripped (comma list allowed)
     val hyObfsPassword: String = "",      // `obfs=salamander` + `obfs-password` → finalmask udp salamander
+    val hyObfsPacketSize: String = "",    // `fm` salamander packetSize ("min-max" / "n", 1..2048) → gecko ("" = plain salamander)
     val hyCongestion: String = "",        // `fm` quicParams.congestion: "bbr" / "reno" / "brutal" ("" = Xray default)
     val hyMaxIdleTimeout: Int = 0,        // `fm` quicParams.maxIdleTimeout, s (0 = Xray default 30)
     val hyKeepAlivePeriod: Int = 0,       // `fm` quicParams.keepAlivePeriod, s (0 = Xray default)
