@@ -1,110 +1,156 @@
 package com.myappvpn.service
 
-import com.myappvpn.data.model.ServerProfile
-import com.myappvpn.data.repository.ConfigRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Connect-time first pin for Auto (pure, unit-tested). The old warm-up micro-tested the top 12
- * pool members by DB ping order, 4 at a time with an 8 s timeout each: on a network where those
- * are blocked (RF mobile: TCP ping fine, TLS killed) it burned 3 waves × ~9.7 s ≈ 29 s before
- * falling back to the observatory's pick. Now:
- *  1. a server we already KNOW works is pinned at once (no test) and the app-path check (T7)
- *     judges it — the last server that passed the app-path check on this network, then the
- *     servers with a fresh VERIFIED stamp (same 24 h rule as [ConfigRepository.balancerHints]),
- *     best [ServerProfile.score] first;
- *  2. nothing known → a short, fully parallel real test of the top [QUICK_TEST_K] pool members,
- *     first success wins;
- *  3. still nothing → the balancer's own pick (observatory "Selects").
+ * Auto: which server to pin, and how to find one (pure, unit-tested). sing-box urltest /
+ * mihomo style: a real request through each candidate, bounded concurrency, waves over the
+ * whole pool in its (subscription, best-first) order, first success wins.
+ *
+ *  1. Known-good: servers that passed the apps' path on THIS network recently (per-network
+ *     ledger, [knownGood]) are pinned at once without a test — the app-path check that follows
+ *     is the verdict; when it fails the walk goes on with the next known-good one, then with
+ *     searches (it never just gives up).
+ *  2. Search ([searchOrder] + [firstSuccessRolling]): rolling waves of side tests, at most
+ *     [SEARCH_CONCURRENCY] at a time, each up to [PROBE_TIMEOUT_MS], the whole search cut at
+ *     [SEARCH_BUDGET_MS] and [SEARCH_MAX_CANDIDATES] tests. A test = a throwaway Xray process +
+ *     generate_204 + a ≥64 KB download (see XrayMicroTest.quickProbe), so "TSPU freeze" servers
+ *     (connections to datacenter IPs stall after ~16-20 KB) fail it.
+ *  3. Nothing → the observatory's own pick, unless it is a blackhole member.
  */
 object FirstPinPolicy {
-    /** Pool members tested in parallel when no known-good server exists. */
-    const val QUICK_TEST_K = 8
-    /** Wall-clock budget of that quick parallel test (process start + one HEAD). */
-    const val QUICK_TEST_BUDGET_MS = 4_000L
-    /** Per-request HTTP timeout inside the quick test (must fit the budget after startup). */
-    const val QUICK_TEST_HTTP_TIMEOUT_MS = 3_000
+    /**
+     * Side tests running at once. Each is an Xray process (~25-35 MB RSS, a REALITY/TLS
+     * handshake): 6 keeps a mid-range phone responsive on weak 4G (the field failure was 50
+     * simultaneous handshakes) while still covering ~15 servers in [SEARCH_BUDGET_MS].
+     */
+    const val SEARCH_CONCURRENCY = 6
+    /** One side test, start to finish (process start + port + generate_204 + download). */
+    const val PROBE_TIMEOUT_MS = 7_000L
+    /** SOCKS port of the test Xray must accept within this (else an explicit "not started" failure). */
+    const val PORT_WAIT_MS = 2_500L
+    /** Wall-clock budget of one search. */
+    const val SEARCH_BUDGET_MS = 20_000L
+    /** Tests launched per search at most (bounds processes / data per search). */
+    const val SEARCH_MAX_CANDIDATES = 24
     /** Known-good tags kept for connect-time alternatives after the first one. */
-    const val MAX_KNOWN_GOOD = 4
-    /** A server failing this many times in a row is not "known good" whatever its stamp says. */
-    const val MAX_CONSECUTIVE_FAILURES = 3
+    const val MAX_KNOWN_GOOD = 3
+    /** "Recently worked on this network" window for the ledger. */
+    const val KNOWN_GOOD_WITHIN_MS = 3 * 24 * 60 * 60_000L
 
     /**
-     * Pool indices (index == proxy-N) worth pinning without a test, best first: [lastGoodId]
-     * (the last app-path-verified pin on the current network) if it is in the pool, then the
-     * freshly VERIFIED members by score. Members with [MAX_CONSECUTIVE_FAILURES]+ failures in a
-     * row are skipped. At most [MAX_KNOWN_GOOD] entries.
+     * Pool indices (index == proxy-N) worth pinning without a test, best first: the members of
+     * [recentSuccessIds] (ledger: passed the apps' path on this network, most recent first),
+     * minus [blackholeTags] and [excludeIds]. At most [MAX_KNOWN_GOOD].
      */
     fun knownGood(
         poolIds: List<String>,
-        byId: Map<String, ServerProfile>,
-        lastGoodId: String?,
-        now: Long = System.currentTimeMillis(),
-    ): List<Int> {
-        val pool = poolIds.map { byId[it] }
-        fun healthy(i: Int) = pool[i]?.let { it.consecutiveFailures < MAX_CONSECUTIVE_FAILURES } == true
-        val out = LinkedHashSet<Int>()
-        lastGoodId?.let { id -> poolIds.indexOf(id).takeIf { it >= 0 && healthy(it) }?.let { out.add(it) } }
-        val present = pool.indices.filter { pool[it] != null }
-        val hints = ConfigRepository.balancerHints(present.map { pool[it]!! }, now)
-        hints.verifiedIndices.orEmpty()
-            .map { present[it] }
-            .filter { healthy(it) }
-            .sortedBy { pool[it]!!.score() }
-            .forEach { out.add(it) }
-        return out.take(MAX_KNOWN_GOOD)
-    }
+        recentSuccessIds: List<String>,
+        blackholeTags: Set<String> = emptySet(),
+        excludeIds: Set<String> = emptySet(),
+    ): List<Int> = recentSuccessIds.asSequence()
+        .filter { it !in excludeIds }
+        .map { poolIds.indexOf(it) }
+        .filter { it >= 0 && "proxy-$it" !in blackholeTags }
+        .distinct()
+        .take(MAX_KNOWN_GOOD)
+        .toList()
 
     /**
-     * Pool indices for the quick parallel test: the first [k] members in pool (latency) order
-     * that exist in [byId], skipping [exclude] and ones failing [MAX_CONSECUTIVE_FAILURES]+ times
-     * in a row (unless that would leave nothing).
+     * Pool indices to side-test, in pool order (the pool already comes best-first for this
+     * network): skips [excludeIds] (tried this session), [blackholeTags], [excludeIdx] and ids
+     * not in [present] (unknown to the DB). At most [max].
      */
-    fun quickTestCandidates(
+    fun searchOrder(
         poolIds: List<String>,
-        byId: Map<String, ServerProfile>,
-        exclude: Set<Int> = emptySet(),
-        k: Int = QUICK_TEST_K,
-    ): List<Int> {
-        val present = poolIds.indices.filter { it !in exclude && byId[poolIds[it]] != null }
-        val healthy = present.filter { byId[poolIds[it]]!!.consecutiveFailures < MAX_CONSECUTIVE_FAILURES }
-        return healthy.ifEmpty { present }.take(k)
-    }
+        present: Set<String>,
+        excludeIds: Set<String> = emptySet(),
+        blackholeTags: Set<String> = emptySet(),
+        excludeIdx: Set<Int> = emptySet(),
+        max: Int = SEARCH_MAX_CANDIDATES,
+    ): List<Int> = poolIds.indices.asSequence()
+        .filter { it !in excludeIdx && "proxy-$it" !in blackholeTags }
+        .filter { poolIds[it] in present && poolIds[it] !in excludeIds }
+        .take(max)
+        .toList()
+
+    /** Untried, non-blackhole members left in the pool (0 = slice exhausted → escalate). */
+    fun untriedLeft(poolIds: List<String>, triedIds: Set<String>, blackholeTags: Set<String>): Int =
+        poolIds.indices.count { "proxy-$it" !in blackholeTags && poolIds[it] !in triedIds }
 
     /**
-     * Next connect-time alternative after a failed app-path check: the next untried known-good
-     * tag first, then the balancer's own pick ([selects]), then the first untried pool member
-     * among the top [poolScan].
+     * Next re-pin target without a side test: the next untried known-good tag, then the
+     * observatory's pick ([selects]), then the first untried member of the WHOLE pool (not just
+     * the first dozen). Blackhole members (quarantined / guarded outbounds) are never returned.
      */
     fun nextAlternative(
         tried: Set<String>,
         knownGoodTags: List<String>,
         selects: String?,
         poolSize: Int,
-        poolScan: Int = 12,
+        blackholeTags: Set<String> = emptySet(),
     ): String? {
-        knownGoodTags.firstOrNull { it !in tried }?.let { return it }
-        if (selects != null && selects !in tried) return selects
-        return (0 until minOf(poolSize, poolScan)).asSequence().map { "proxy-$it" }.firstOrNull { it !in tried }
-    }
-}
-
-/**
- * Last server (id) that passed the connect app-path check, per physical network handle — "last
- * working pin on this network". Process-wide and in memory: a network handle means nothing after
- * a reboot, and the DB's VERIFIED stamps cover the cold case.
- */
-class LastGoodPins(private val capacity: Int = 8) {
-    private val map = object : LinkedHashMap<Long, String>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>?) = size > capacity
+        fun ok(t: String) = t !in tried && t !in blackholeTags
+        knownGoodTags.firstOrNull { ok(it) }?.let { return it }
+        if (selects != null && ok(selects)) return selects
+        return (0 until poolSize).asSequence().map { "proxy-$it" }.firstOrNull { ok(it) }
     }
 
-    @Synchronized fun get(network: Long?): String? = network?.let { map[it] }
+    /** Is [tag] usable as a pin? (Not null, not a blackhole member.) */
+    fun pinnable(tag: String?, blackholeTags: Set<String>): Boolean = tag != null && tag !in blackholeTags
 
-    @Synchronized fun put(network: Long?, serverId: String) {
-        if (network != null) map[network] = serverId
-    }
-
-    @Synchronized fun forget(network: Long?, serverId: String) {
-        if (network != null && map[network] == serverId) map.remove(network)
+    /**
+     * Rolling waves: runs [test] over [items] in order, at most [concurrency] at a time (a new
+     * one starts as soon as a slot frees up), and returns the FIRST non-null result. The rest
+     * are cancelled at once ([test] must be cancellable). Null if none succeeded within
+     * [budgetMs]. [onFinished] is called with the item after each test that completed without
+     * success (not for cancelled ones) — callers count / record them.
+     */
+    suspend fun <T, R : Any> firstSuccessRolling(
+        items: List<T>,
+        concurrency: Int,
+        budgetMs: Long,
+        onFinished: (item: T, done: Int) -> Unit = { _, _ -> },
+        test: suspend (T) -> R?,
+    ): R? {
+        if (items.isEmpty()) return null
+        return withTimeoutOrNull(budgetMs) {
+            coroutineScope {
+                val winner = CompletableDeferred<R?>()
+                val sem = Semaphore(concurrency.coerceAtLeast(1))
+                val remaining = AtomicInteger(items.size)
+                val done = AtomicInteger(0)
+                val jobs = items.map { item ->
+                    launch {
+                        try {
+                            sem.withPermit {
+                                if (winner.isCompleted) return@withPermit
+                                val r = try {
+                                    test(item)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                if (r != null) winner.complete(r)
+                                else onFinished(item, done.incrementAndGet())
+                            }
+                        } finally {
+                            if (remaining.decrementAndGet() == 0) winner.complete(null)
+                        }
+                    }
+                }
+                val r = winner.await()
+                jobs.forEach { it.cancel() }
+                r
+            }
+        }
     }
 }
