@@ -274,10 +274,12 @@ object XrayConfigBuilder {
             put(apiInbound(apiSocketPath))
         })
 
-        // One VLESS outbound per server, tagged proxy-0 … proxy-N
+        // One VLESS outbound per server, tagged proxy-0 … proxy-N. One server that can't be built
+        // or fails the last-line value check must not take the whole pool down (Xray refuses —
+        // or panics on — the entire config): it becomes a same-tag blackhole instead.
         root.put("outbounds", JSONArray().apply {
             configs.forEachIndexed { index, cfg ->
-                put(buildProxyOutbound(cfg, "proxy-$index"))
+                put(guardedProxyOutbound(cfg, "proxy-$index"))
             }
             // DNS outbound — answers hijacked :53 queries via the DoH resolver (dns{} above)
             put(JSONObject().apply {
@@ -826,8 +828,12 @@ object XrayConfigBuilder {
     // pause between them — enough to hide the SNI from simple per-packet DPI while adding only
     // ~50–150 ms to the handshake (a ~500-byte chrome/REALITY hello → 3–5 pieces).
     // Keys per Xray 26.11.9 FragmentMask: packets / length / delay (freedom's old `interval`).
-    const val TLS_FRAGMENT_LENGTH = "100-200"
-    const val TLS_FRAGMENT_DELAY = "10-20"
+    // Spelled DESCENDING on purpose ("max-min"): Xray's Int32Range orders the ends itself (same
+    // 100–200 / 10–20 ms), while every server-provided fragment mask passes
+    // XrayJsonSanitizer.fragment, which always writes ranges ascending. So a descending range marks
+    // OUR mask unambiguously — a server mask with the same values is never stripped as ours.
+    const val TLS_FRAGMENT_LENGTH = "200-100"
+    const val TLS_FRAGMENT_DELAY = "20-10"
     private const val FRAGMENT_MASK_TYPE = "fragment"
     private val FRAGMENT_PROTOCOLS = setOf(
         VlessConfig.PROTOCOL_VLESS, VlessConfig.PROTOCOL_VMESS, VlessConfig.PROTOCOL_TROJAN, VlessConfig.PROTOCOL_SHADOWSOCKS,
@@ -840,7 +846,7 @@ object XrayConfigBuilder {
      * a VPN server (vless/vmess/trojan/ss with TLS or REALITY, TCP-based transport) gets
      *
      *     "streamSettings":{"finalmask":{"tcp":[{"type":"fragment",
-     *         "settings":{"packets":"tlshello","length":"100-200","delay":"10-20"}}]}}
+     *         "settings":{"packets":"tlshello","length":"200-100","delay":"20-10"}}]}}
      *
      * Xray wraps that outbound's raw TCP connection, so the first TLS record (the ClientHello
      * carrying the SNI) leaves in small pieces. No helper outbound / dialerProxy is needed, so it
@@ -906,7 +912,10 @@ object XrayConfigBuilder {
         }
     }
 
-    /** True if one of our own "Обход DPI" masks (exactly [fragmentMask]). */
+    /**
+     * True if one of our own "Обход DPI" masks (exactly [fragmentMask]). Unambiguous: our ranges
+     * are descending, which no sanitized server mask can be (see [TLS_FRAGMENT_LENGTH]).
+     */
     private fun isOurFragmentMask(m: Any?): Boolean {
         if (m !is JSONObject || !m.optString("type").equals(FRAGMENT_MASK_TYPE, ignoreCase = true)) return false
         val s = m.optJSONObject("settings") ?: return false
@@ -961,6 +970,16 @@ object XrayConfigBuilder {
         config.isShadowsocks -> buildShadowsocksOutbound(config, tag)
         else -> buildVlessOutbound(config, tag)
     }
+
+    /**
+     * [buildProxyOutbound] for a balancer member: if building throws (e.g. the plaintext guard) or
+     * [XrayOutboundGuard] finds a value Xray would refuse / panic on, a same-tag blackhole
+     * ([XrayOutboundGuard.quarantined]) is emitted instead, so the rest of the pool still starts.
+     */
+    internal fun guardedProxyOutbound(config: VlessConfig, tag: String): JSONObject =
+        runCatching { buildProxyOutbound(config, tag) }.getOrNull()
+            ?.takeIf { XrayOutboundGuard.problem(it) == null }
+            ?: XrayOutboundGuard.quarantined(tag)
 
     private fun buildRawOutbound(config: VlessConfig, tag: String): JSONObject {
         // Same last guard as for links (the importer already rejects these).
@@ -1034,7 +1053,7 @@ object XrayConfigBuilder {
      *      "streamSettings":{"network":"hysteria","security":"tls",
      *        "tlsSettings":{"serverName":SNI,"alpn":["h3"],"pinnedPeerCertSha256":"hex"?},
      *        "hysteriaSettings":{"version":2,"auth":A},
-     *        "finalmask":{"udp":[{"type":"salamander","settings":{"password":PW}}]?,
+     *        "finalmask":{"udp":[{"type":"salamander","settings":{"password":PW,"packetSize"?}}]?,
      *                     "quicParams":{"congestion"?,"maxIdleTimeout"?,"keepAlivePeriod"?}?}?}}
      *
      * Since Xray PR #5772 HysteriaConfig only reads version / auth / udpIdleTimeout / masquerade:
@@ -1058,7 +1077,7 @@ object XrayConfigBuilder {
             put("security", "tls")
             put("tlsSettings", JSONObject().apply {
                 put("serverName", config.sni.ifEmpty { config.address })
-                put("alpn", JSONArray().apply { config.alpn.ifEmpty { listOf("h3") }.forEach { put(it) } })
+                put("alpn", JSONArray().apply { XrayParamValidators.alpn(config.alpn).ifEmpty { listOf("h3") }.forEach { put(it) } })
                 if (config.hyPinSha256.isNotEmpty()) put("pinnedPeerCertSha256", config.hyPinSha256)
             })
             put("hysteriaSettings", JSONObject().apply {
@@ -1075,7 +1094,14 @@ object XrayConfigBuilder {
                 if (config.hyObfsPassword.isNotEmpty()) {
                     put("udp", JSONArray().put(JSONObject().apply {
                         put("type", "salamander")
-                        put("settings", JSONObject().apply { put("password", config.hyObfsPassword) })
+                        put("settings", JSONObject().apply {
+                            put("password", config.hyObfsPassword)
+                            // Gecko salamander (Xray Salamander.Build: packetSize 1..2048, validated
+                            // by the parser) — the server pads to these sizes, so it must be kept.
+                            if (config.hyObfsPacketSize.isNotEmpty()) {
+                                put("packetSize", config.hyObfsPacketSize.toLongOrNull() ?: config.hyObfsPacketSize)
+                            }
+                        })
                     }))
                 }
                 if (quicParams.length() > 0) put("quicParams", quicParams)

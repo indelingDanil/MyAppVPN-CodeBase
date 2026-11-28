@@ -73,8 +73,9 @@ class XrayConfigBuilderTest {
         assertEquals(1, masks.size)
         val s = masks[0].getJSONObject("settings")
         assertEquals("tlshello", s.getString("packets"))
-        assertEquals("100-200", s.getString("length"))
-        assertEquals("10-20", s.getString("delay"))
+        // Descending on purpose (Xray orders Int32Range itself): marks the mask as ours.
+        assertEquals("200-100", s.getString("length"))
+        assertEquals("20-10", s.getString("delay"))
         assertFalse(s.has("interval"))
         assertFalse(proxy.getJSONObject("streamSettings").has("sockopt"))
         assertTrue(outbounds(root).none { it.optString("tag") == "tls-fragment" })
@@ -139,11 +140,10 @@ class XrayConfigBuilderTest {
         } catch (e: IllegalArgumentException) {
             assertTrue(e.message!!.startsWith(XrayConfigBuilder.PLAINTEXT_VLESS_ERROR))
         }
-        try {
-            XrayConfigBuilder.buildBalancer(listOf(cfg(REALITY_VISION), plain))
-            fail("expected IllegalArgumentException")
-        } catch (_: IllegalArgumentException) {
-        }
+        // In a balancer it must not take the pool down: a same-tag blackhole stands in for it.
+        val pool = JSONObject(XrayConfigBuilder.buildBalancer(listOf(cfg(REALITY_VISION), plain)))
+        assertEquals("vless", outbound(pool, "proxy-0").getString("protocol"))
+        assertEquals("blackhole", outbound(pool, "proxy-1").getString("protocol"))
     }
 
     @Test

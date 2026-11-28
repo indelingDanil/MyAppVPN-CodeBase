@@ -24,6 +24,7 @@ object VlessUriParser {
         return parseVless(uri)
     }
 
+    private const val VLESS_SCHEME = "vless://"
     private const val TROJAN_SCHEME = "trojan://"
     private const val SS_SCHEME = "ss://"
 
@@ -44,7 +45,7 @@ object VlessUriParser {
 
     /** True if [line] (already trimmed) is a share link of a supported protocol. */
     fun isSupportedLink(line: String): Boolean =
-        line.startsWith("vless://") || hysteria2Prefix(line) != null ||
+        hasScheme(line, VLESS_SCHEME) || hysteria2Prefix(line) != null ||
             hasScheme(line, TROJAN_SCHEME) || hasScheme(line, SS_SCHEME)
 
     private val HY2_CONGESTIONS = setOf("bbr", "reno", "brutal")   // force-brutal needs `up` → not supported
@@ -81,7 +82,8 @@ object VlessUriParser {
         val auth = percentDecode(beforeQuery.substring(0, atIdx)).trim()
         if (auth.isEmpty()) return null
         val authority = beforeQuery.substring(atIdx + 1).substringBefore('/')
-        val (address, port) = parseHostPort(firstHopPort(authority)) ?: return null
+        val (rawAddress, port) = parseHostPort(firstHopPort(authority)) ?: return null
+        val address = XrayParamValidators.serverAddress(rawAddress) ?: return null
 
         val params = parseQueryParams(queryString)
 
@@ -96,24 +98,27 @@ object VlessUriParser {
         var congestion = ""
         var maxIdle = 0
         var keepAlive = 0
+        var obfsPacketSize = ""
         params["fm"]?.takeIf { it.isNotBlank() }?.let { raw ->
-            val fm = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return@let
+            val fm = XrayJsonSanitizer.parseJsonObject(raw)
+                ?: XrayJsonSanitizer.parseJsonObject(raw.replace('+', ' '))
+                ?: return@let
             fm.optJSONObject("quicParams")?.let { q ->
                 congestion = q.optString("congestion").trim().lowercase().takeIf { it in HY2_CONGESTIONS }.orEmpty()
                 // Same bounds Xray's HysteriaConfig.Build enforces — out-of-range = refused config.
                 maxIdle = q.optInt("maxIdleTimeout", 0).takeIf { it in 4..120 } ?: 0
                 keepAlive = q.optInt("keepAlivePeriod", 0).takeIf { it in 2..60 } ?: 0
             }
-            if (obfsPassword.isEmpty()) {
-                val udp = fm.optJSONArray("udp")
-                for (i in 0 until (udp?.length() ?: 0)) {
-                    val m = udp?.optJSONObject(i) ?: continue
-                    if (m.optString("type").equals("salamander", ignoreCase = true)) {
-                        obfsPassword = m.optJSONObject("settings")?.optString("password").orEmpty()
-                        if (obfsPassword.isEmpty()) return null
-                        break
-                    }
-                }
+            // udp masks: same rules as XrayJsonSanitizer.finalMask — a server-paired / unknown
+            // mask we can't pass → the server is dropped (it would never answer); a salamander
+            // keeps its gecko `packetSize`; client-only masks are dropped.
+            val salamander = when (val r = XrayJsonSanitizer.hysteriaUdpMasks(fm.optJSONArray("udp"))) {
+                is XrayJsonSanitizer.MaskResult.Unsupported -> return null
+                is XrayJsonSanitizer.MaskResult.Ok -> r.finalmask
+            }
+            if (obfsPassword.isEmpty() && salamander != null) {
+                obfsPassword = salamander.getString("password")
+                obfsPacketSize = salamander.opt("packetSize")?.toString().orEmpty()
             }
         }
 
@@ -129,12 +134,12 @@ object VlessUriParser {
             transport = "hysteria",
             fingerprint = "",
             name = name,
-            alpn = params["alpn"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
-                .ifEmpty { listOf("h3") },
+            alpn = XrayParamValidators.alpn(params["alpn"]).ifEmpty { listOf("h3") },
             protocol = VlessConfig.PROTOCOL_HYSTERIA2,
             hyAuth = auth,
             hyPinSha256 = pins,
             hyObfsPassword = obfsPassword,
+            hyObfsPacketSize = obfsPacketSize,
             hyCongestion = congestion,
             hyMaxIdleTimeout = maxIdle,
             hyKeepAlivePeriod = keepAlive,
@@ -204,7 +209,7 @@ object VlessUriParser {
             grpcServiceName = p("serviceName").orEmpty(),
             name = name,
             host = host,
-            alpn = p("alpn")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty(),
+            alpn = XrayParamValidators.alpn(p("alpn")),
             spiderX = p("spx").orEmpty(),
             headerType = p("headerType").orEmpty(),
             xhttpMode = p("mode").orEmpty(),
@@ -252,7 +257,7 @@ object VlessUriParser {
         val password = ShadowsocksMethods.password(method, s.password) ?: return null
         VlessConfig(
             uuid = "",
-            address = s.address,
+            address = XrayParamValidators.serverAddress(s.address) ?: return null,
             port = s.port,
             security = "none",
             transport = "tcp",
@@ -342,7 +347,7 @@ object VlessUriParser {
         "Shadowsocks с плагином (v2ray-plugin / obfs) — ядро Xray плагины не поддерживает"
 
     private fun parseVless(uri: String, rejectPlaintext: Boolean = true): VlessConfig? = runCatching {
-        if (!uri.startsWith("vless://")) return null
+        if (!hasScheme(uri, VLESS_SCHEME)) return null
 
         // Split off the fragment (#name) first
         val fragmentIdx = uri.indexOf('#')
@@ -352,7 +357,7 @@ object VlessUriParser {
         val uriWithoutFragment = if (fragmentIdx >= 0) uri.substring(0, fragmentIdx) else uri
 
         // Remove scheme
-        val withoutScheme = uriWithoutFragment.removePrefix("vless://")
+        val withoutScheme = uriWithoutFragment.substring(VLESS_SCHEME.length)
 
         // Split user@host:port?query
         val atIdx = withoutScheme.indexOf('@')
@@ -390,8 +395,7 @@ object VlessUriParser {
             grpcServiceName = params["serviceName"] ?: "",
             name = name,
             host = params["host"] ?: "",
-            alpn = params["alpn"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
-                ?: emptyList(),
+            alpn = XrayParamValidators.alpn(params["alpn"]),
             spiderX = params["spx"] ?: "",
             headerType = params["headerType"] ?: "",
             xhttpMode = params["mode"] ?: "",
@@ -423,7 +427,10 @@ object VlessUriParser {
      * Validates / normalises every value that reaches Xray JSON (null = drop the server). Rules,
      * per Xray v26.11.9 infra/conf (one bad value there = the WHOLE config refused):
      *  - transport / security / flow from the supported sets; REALITY only on raw / xhttp / gRPC,
-     *    with a 32-byte base64url `pbk` and a hex `sid` (≤ 16, even length); `spx` must start '/'.
+     *    with a 32-byte base64url `pbk` and a hex `sid` (≤ 16, even length); `spx` that Go's
+     *    url.Parse could reject → "/" (XrayParamValidators.realitySpiderX: Xray PANICS on it).
+     *  - address: host name / IPv4 / IPv6 / IDN→punycode only (XrayParamValidators.serverAddress;
+     *    no `env:NAME`); `alpn`: only h3 / h2 / http/1.1 (XrayParamValidators.alpn).
      *  - `encryption`: "none" or a valid `mlkem768x25519plus.…` (XrayParamValidators.vlessEncryption).
      *  - TLS: `pcs` → pinnedPeerCertSha256, `vcn` → verifyPeerCertByName, `ech` → echConfigList
      *    (invalid → just not set). `allowInsecure` / `insecure` are IGNORED: removed from Xray (it
@@ -444,8 +451,11 @@ object VlessUriParser {
         val encryption = XrayParamValidators.vlessEncryption(c.encryption) ?: return null
         // Unknown fingerprint is not worth losing the server over — fall back to chrome.
         val fp = c.fingerprint.lowercase().takeIf { it in XrayParamValidators.KNOWN_FINGERPRINTS } ?: "chrome"
+        val address = XrayParamValidators.serverAddress(c.address) ?: return null
         var out = c.copy(
+            address = address,
             transport = transport, security = security, fingerprint = fp, encryption = encryption,
+            alpn = XrayParamValidators.alpn(c.alpn),
             pinnedPeerCertSha256 = "", verifyPeerCertByName = "", echConfigList = "", mldsa65Verify = "",
             grpcAuthority = "", kcpSeed = "", finalMask = "",
         )
@@ -556,7 +566,7 @@ object VlessUriParser {
 
     /** Text holds at least one supported share link (literal, not base64). */
     private fun containsLink(text: String): Boolean =
-        text.contains("vless://") ||
+        text.contains(VLESS_SCHEME, ignoreCase = true) ||
             text.contains(HY2_SCHEME, ignoreCase = true) || text.contains(HY2_ALIAS, ignoreCase = true) ||
             // ':' is not in the base64 alphabet, so a base64 body never matches these.
             text.contains(TROJAN_SCHEME, ignoreCase = true) || text.contains(SS_SCHEME, ignoreCase = true)

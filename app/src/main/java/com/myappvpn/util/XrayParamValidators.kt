@@ -170,10 +170,68 @@ object XrayParamValidators {
         return v.takeIf { SHORT_ID.matches(it) && it.length % 2 == 0 }
     }
 
-    /** `spx` → spiderX: must start with '/' (else Xray refuses); invalid → "/". */
+    /**
+     * `spx` → spiderX. Xray 26.11.9 REALITYConfig.Build refuses a value not starting with '/' and
+     * then runs `u, _ := url.Parse(spiderX); u.Query()` — the error is IGNORED, so anything Go's
+     * url.Parse rejects is a nil-pointer PANIC while loading the config (the whole balancer dies,
+     * and the panic names no outbound). url.Parse fails on: a control byte (< 0x20, 0x7f), a bad
+     * %-escape in the path or fragment ("/100%", "/a%zz", "/a#%zz"), and — a leading "//" makes it
+     * an authority — a bad host or port ("//[x", "//h:abc"). So only a conservative subset passes:
+     * printable ASCII without space or '#', no leading "//", every '%' followed by two hex digits.
+     * Anything else → "/" (spiderX only steers REALITY's fallback crawler; "/" is Xray's default).
+     */
     fun realitySpiderX(raw: String?): String {
         val v = raw?.trim().orEmpty()
-        return if (v.startsWith("/")) v else "/"
+        if (!v.startsWith("/") || v.startsWith("//")) return "/"
+        for (i in v.indices) {
+            val c = v[i]
+            if (c.code !in 0x21..0x7e || c == '#') return "/"
+            if (c == '%' && !(i + 2 < v.length && v[i + 1].isAsciiHex() && v[i + 2].isAsciiHex())) return "/"
+        }
+        return v
+    }
+
+    private fun Char.isAsciiHex(): Boolean = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
+
+    /** ALPN tokens passed to Xray, in this canonical spelling. */
+    private val KNOWN_ALPN = listOf("h3", "h2", "http/1.1")
+
+    /**
+     * `alpn` (link comma list entries / JSON array entries) → tlsSettings.alpn. Only h3 / h2 /
+     * http/1.1 pass (case-insensitive, deduplicated, original order); everything else is dropped —
+     * notably "fromMitm": Xray 26.11.9 TLSConfig.Build refuses the WHOLE config when it sits in a
+     * list of more than one entry (in Auto mode: every balancer outbound), and it means nothing for
+     * a client outbound. Entries may themselves be comma lists. Empty = alpn not set.
+     */
+    fun alpn(raw: Iterable<String?>?): List<String> = (raw ?: emptyList())
+        .flatMap { it.orEmpty().split(',') }
+        .mapNotNull { t -> KNOWN_ALPN.firstOrNull { it.equals(t.trim(), ignoreCase = true) } }
+        .distinct()
+
+    /** [alpn] of a share-link `alpn=` comma list. */
+    fun alpn(raw: String?): List<String> = alpn(listOf(raw))
+
+    // ── Server address (infra/conf/common.go Address) ─────────────────────────────────────────
+
+    private val HOSTNAME = Regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,252}$")
+
+    /**
+     * A server address (vnext/servers `address`, hysteria `address`, xhttp downloadSettings
+     * `address`): an IPv6 literal (brackets stripped), an IPv4 / ASCII host name ([A-Za-z0-9._-],
+     * ≤ 253, not starting with '.' or '-'), or an IDN converted to punycode. Anything else → null
+     * (drop the server). This rejects Xray's `env:NAME` form — Address.UnmarshalJSON would dial
+     * (and resolve) the value of the Xray process's environment variable NAME — and junk (spaces,
+     * quotes, '/', '@'…) that would only make a dead server.
+     */
+    fun serverAddress(raw: String?): String? {
+        var v = raw?.trim().orEmpty()
+        if (v.startsWith("[") && v.endsWith("]")) v = v.substring(1, v.length - 1)
+        if (v.isEmpty()) return null
+        if (v.contains(':')) return v.takeIf { IpLiteral.parseIpv6(it) != null }
+        if (v.any { it.code > 0x7e }) {
+            v = runCatching { java.net.IDN.toASCII(v, 0) }.getOrNull() ?: return null
+        }
+        return v.takeIf { HOSTNAME.matches(it) }
     }
 
     /** `pqv` → mldsa65Verify: base64url of 1952 bytes; invalid → "" (optional extra check). */
