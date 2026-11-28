@@ -76,6 +76,12 @@
     <string name="subs_delete_title">اشتراک حذف شود؟</string>
     <string name="subs_delete_confirm">حذف</string>
     <string name="subs_cancel">لغو</string>
+    <string name="subs_ua_toggle">User-Agent سفارشی</string>
+    <string name="subs_ua_auto">خودکار</string>
+    <string name="subs_ua_help">خالی بگذارید تا برنامه خودش انتخاب کند. اگر ارائه‌دهنده فقط برنامه‌های خاصی را می‌پذیرد، آن را وارد کنید.</string>
+    <string name="subs_ua_edit_title">User-Agent اشتراک</string>
+    <string name="subs_ua_save">ذخیره</string>
+    <string name="subs_cd_edit_ua">User-Agent برای %1$s</string>
     <string name="subs_disable_last_title">آخرین منبع غیرفعال شود؟</string>
     <string name="subs_last_source_warning">بدون منبع، فهرست سرورها خالی می‌شود.</string>
     <string name="subs_disable_confirm">غیرفعال کردن</string>

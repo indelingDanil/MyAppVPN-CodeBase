@@ -76,6 +76,12 @@
     <string name="subs_delete_title">Obuna oʻchirilsinmi?</string>
     <string name="subs_delete_confirm">Oʻchirish</string>
     <string name="subs_cancel">Bekor qilish</string>
+    <string name="subs_ua_toggle">Oʻz User-Agent</string>
+    <string name="subs_ua_auto">Avtomatik</string>
+    <string name="subs_ua_help">Boʻsh qoldirsangiz, ilova oʻzi tanlaydi. Provayder faqat maʼlum ilovalarni oʻtkazsa, toʻldiring.</string>
+    <string name="subs_ua_edit_title">Obuna User-Agent</string>
+    <string name="subs_ua_save">Saqlash</string>
+    <string name="subs_cd_edit_ua">%1$s uchun User-Agent</string>
     <string name="subs_disable_last_title">Oxirgi manba oʻchirilsinmi?</string>
     <string name="subs_last_source_warning">Manbalarsiz serverlar roʻyxati boʻsh qoladi.</string>
     <string name="subs_disable_confirm">Oʻchirish</string>
