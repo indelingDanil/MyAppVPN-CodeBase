@@ -7,15 +7,23 @@ import com.myappvpn.domain.validation.AppPathResult
  * connect to the answer — see [com.myappvpn.domain.validation.AppPathProbe]). Orthogonal to
  * [VpnState]: CONNECTED says the tunnel processes run, this says whether apps get internet.
  */
-enum class AppPathHealth {
+// TEMP STUB — replaced by CONNECT: enum → sealed interface so SEARCHING/EXHAUSTED carry data.
+// Existing names stay (data objects); every call site compares with ==, so nothing else changes.
+sealed interface AppPathHealth {
+    /** Enum-compatible name for logs/reports ("UNKNOWN", "SEARCHING", …). */
+    val name: String get() = toString().substringBefore('(') // data toString: R8-safe literal
     /** Not checked / check unavailable (UNSUPPORTED, OpenFlux, no session) → plain "connected". */
-    UNKNOWN,
+    data object UNKNOWN : AppPathHealth
     /** A check of a fresh route is running: "проверяем доступ…". */
-    CHECKING,
+    data object CHECKING : AppPathHealth
     /** The last conclusive check passed. */
-    OK,
+    data object OK : AppPathHealth
     /** Repeated conclusive failures: the tunnel is up but apps have no internet through it. */
-    NO_INTERNET,
+    data object NO_INTERNET : AppPathHealth
+    /** TEMP STUB — Auto is walking servers: [tried] of [total] checked so far. */
+    data class SEARCHING(val tried: Int, val total: Int) : AppPathHealth
+    /** TEMP STUB — no working server on this network; next automatic retry at [nextRetryAtMs] (wall clock). */
+    data class EXHAUSTED(val nextRetryAtMs: Long) : AppPathHealth
 }
 
 /** Pure decisions (unit-tested) around the app-path check. */

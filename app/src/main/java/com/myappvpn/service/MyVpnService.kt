@@ -187,7 +187,7 @@ class MyVpnService : VpnService() {
 
         // Do APPS get internet through the tunnel? (DNS via the TUN resolver + TLS to the answer,
         // see AppPathProbe). Orthogonal to vpnState; UNKNOWN when not checked / not applicable.
-        private val _appPathHealth = MutableStateFlow(AppPathHealth.UNKNOWN)
+        private val _appPathHealth = MutableStateFlow<AppPathHealth>(AppPathHealth.UNKNOWN) // TEMP STUB (UI): explicit type for the sealed stub
         val appPathHealth: StateFlow<AppPathHealth> = _appPathHealth.asStateFlow()
 
         /** Last app-path check of this process, one line (for diagnostics; no secrets). */

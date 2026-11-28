@@ -17,7 +17,7 @@
     <string name="settings_killswitch_subtitle">Tunnel uzilsa, trafikni bloklaydi — haqiqiy IP manzilingiz oshkor boʻlmaydi</string>
     <string name="settings_killswitch_off_warning">⚠ Oʻchirilgan: tunnel uzilsa, trafik VPNni chetlab, toʻgʻridan-toʻgʻri ketishi mumkin.</string>
     <string name="settings_tls_fragment_title">DPI ni chetlab oʻtish (TLS fragmentatsiyasi)</string>
-    <string name="settings_tls_fragment_subtitle">Serverga TLS ulanishining boshini qismlarga boʻladi, shunda oddiy DPI server nomini oʻqiy olmaydi. Operatoringiz ulanishlarni bloklasa, yordam berishi mumkin; ulanish sekinlashishi mumkin. Odatda oʻchirilgan.</string>
+    <string name="settings_tls_fragment_subtitle">Oddiy TLS ishlatadigan serverlarda TLS ulanishining boshini qismlarga boʻladi, shunda oddiy DPI server nomini oʻqiy olmaydi. REALITY serverlariga taʼsir qilmaydi. Ulanishni sekinlashtirishi mumkin. Odatda oʻchirilgan.</string>
     <string name="settings_split_title">Tunnelni ajratish</string>
     <string name="settings_split_subtitle">VPNsiz ishlaydigan ilovalarni tanlang</string>
     <string name="settings_split_manage_title">Ilovalarni tanlash</string>

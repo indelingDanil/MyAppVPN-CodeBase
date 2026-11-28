@@ -295,6 +295,9 @@ class ConnectionController @Inject constructor(
         connectPendingSince = System.currentTimeMillis()
     }
 
+    // TEMP STUB — replaced by CONNECT: "Повторить сейчас" after EXHAUSTED. Stub = full reconnect.
+    fun retryAuto() = enqueue { if (hasSession()) reconnectLocked() else connectLocked() }
+
     fun disconnect() = enqueue {
         connectPendingSince = 0L
         connectVpnUseCase.disconnect()

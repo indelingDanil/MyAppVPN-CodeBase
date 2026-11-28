@@ -44,7 +44,13 @@
     <string name="home_status_connected_checking">Bağlandı, kontrol ediliyor…</string>
     <string name="home_status_no_internet">Bağlandı, ancak internet yok</string>
     <string name="home_no_internet_manual">Bu sunucu üzerinden internet erişimi yok</string>
-    <string name="home_no_internet_auto">Bu sunucu üzerinden internet erişimi yok — diğerleri deneniyor</string>
+    <!-- Auto: honest search states (SEARCHING / EXHAUSTED) -->
+    <string name="home_status_exhausted">Çalışan sunucu bulunamadı</string>
+    <string name="home_searching_progress">Çalışan sunucu aranıyor… (%2$d sunucudan %1$d denendi)</string>
+    <string name="home_exhausted_retry_at">Bu ağda çalışan sunucu bulunamadı. %1$s itibarıyla yeniden denenecek</string>
+    <string name="home_exhausted_retrying">Bu ağda çalışan sunucu bulunamadı. Yeniden aranıyor…</string>
+    <string name="home_retry_now">Şimdi yeniden dene</string>
+    <string name="home_exhausted_hint">Başka bir ağ deneyin (Wi-Fi/mobil) veya kendi aboneliğinizi ekleyin</string>
     <string name="home_pick_other_server">Başka sunucu</string>
     <string name="home_hotspot_title">Hotspot üzerinden paylaşım</string>
     <string name="home_hotspot_subtitle">HTTP %1$s:%2$d · talimatlar için dokunun</string>
