@@ -33,8 +33,6 @@ class XrayManager(private val context: Context) {
         // Geo-file recovery after a geodata start error: at most once per process (it may rewrite
         // ~30 MB and is pointless if the cause is not the files).
         private val geoRecoveryUsed = AtomicBoolean(false)
-        // XRay log keywords that indicate VLESS outbound failures
-        private val ERROR_KEYWORDS = listOf("failed", "timeout", "rejected", "connection refused")
     }
 
     @Volatile private var process: Process? = null
@@ -59,8 +57,20 @@ class XrayManager(private val context: Context) {
         try { File(context.filesDir, API_SOCKET_FILE).delete() } catch (_: Exception) {}
     }
 
-    /** Number of VLESS-level errors logged by XRay in the last ~60s. */
+    /**
+     * Xray log lines of the last ~60s that point at the pinned / only proxy outbound failing
+     * ([XrayRouteErrorClassifier]: DNS, other members' observatory probes and routing noise
+     * don't count). A reason to probe now, not a verdict on its own.
+     */
     val errorRate: Int get() = _recentErrorCount.get()
+
+    /** Balancer tag currently pinned (e.g. "proxy-3"); null in single-server mode. */
+    @Volatile var pinnedOutboundTag: String? = null
+        set(value) {
+            // The old route's errors say nothing about the new one.
+            if (value != field) _recentErrorCount.set(0)
+            field = value
+        }
 
     /**
      * Start xray with given JSON config.
@@ -115,7 +125,7 @@ class XrayManager(private val context: Context) {
                             errorScanner.error?.let { lastStartError = it }
                             if (errorScanner.panicked) lastStartPanicked = true
                             if (lower.contains("common/geodata")) geoDataError.set(true)
-                            val isError = ERROR_KEYWORDS.any { lower.contains(it) }
+                            val isError = XrayRouteErrorClassifier.countsAgainstPinned(line, pinnedOutboundTag)
                             if (isError) _recentErrorCount.incrementAndGet()
                             if (com.myappvpn.BuildConfig.DEBUG) {
                                 if (isError) Log.w(TAG, line) else Log.d(TAG, line)

@@ -318,6 +318,11 @@ class MyVpnService : VpnService() {
     private var balancerPoolIds: List<String> = emptyList()
     // Current balancer override (e.g. "proxy-33") that we pinned via `xray api bo`, or null.
     private var pinnedTag: String? = null
+        set(value) {
+            field = value
+            // The Xray-error counter attributes observatory failures to the pinned tag only.
+            if (::xrayManager.isInitialized) xrayManager.pinnedOutboundTag = value
+        }
     private var watchdogJob: Job? = null
     // App-path check bookkeeping of the session (new per connect; watchdog-owned afterwards).
     private var appPathTracker = AppPathTracker()
@@ -2089,8 +2094,9 @@ class MyVpnService : VpnService() {
                 // Probes of this tick that fail around a default-network change say nothing about
                 // the server (stale sockets on the old network) — see the handover guards below.
                 val tickStart = nowMs()
-                // High XRay error rate = VLESS tunnel broken → treat as failure without HTTP probe
-                // (unless a handover just happened: connections dying on the old network log errors).
+                // High XRay error rate (pinned-outbound dial/TLS failures, see XrayRouteErrorClassifier)
+                // = the tunnel may be broken → probe now; the probe decides (ignored right after a
+                // handover: connections dying on the old network log errors).
                 val xrayErrorsHigh = xrayManager.errorRate > 10 && !handover.unsettledSince(tickStart, tickStart)
 
                 // The apps' own path (DNS via 172.19.0.2:53 → dns-out, TLS to the answer). Our
@@ -2131,8 +2137,10 @@ class MyVpnService : VpnService() {
                     }
                     // The tunnel itself (also run when the apps' path failed: it tells a server
                     // problem from an apps-only one). One confirm re-probe against blips.
-                    var tunnelOk = !xrayErrorsHigh && withContext(Dispatchers.IO) { isTelegramReachableViaSocks(currentSocksPort) }
-                    if (!tunnelOk && !xrayErrorsHigh) {
+                    // Xray errors can't be pinned to one outbound (lines carry no tag), so they
+                    // only bring this probe forward — the probe itself is the verdict.
+                    var tunnelOk = withContext(Dispatchers.IO) { isTelegramReachableViaSocks(currentSocksPort) }
+                    if (!tunnelOk) {
                         tunnelOk = withContext(Dispatchers.IO) { isTelegramReachableViaSocks(currentSocksPort) }
                     }
                     if (!stillCurrent()) break
@@ -2291,11 +2299,10 @@ class MyVpnService : VpnService() {
                     }
                 } else {
                     // ── Single-server (manual) mode: probe every tick, never switch server ──
-                    val internetOk = if (xrayErrorsHigh) {
-                        Log.w(TAG, "XRay errorRate=${xrayManager.errorRate} — treating as internet fail")
-                        false
-                    } else {
-                        isInternetReachableViaSocks(currentSocksPort)
+                    // High Xray error rate alone is not a failure: the HTTP probe must fail too.
+                    val internetOk = isInternetReachableViaSocks(currentSocksPort)
+                    if (xrayErrorsHigh && internetOk) {
+                        Log.i(TAG, "XRay errorRate=${xrayManager.errorRate}, but the HTTP probe passes — not counted")
                     }
                     if (!stillCurrent()) break
                     if ((!internetOk || appPathFailed) && handover.unsettledSince(tickStart, nowMs())) {
