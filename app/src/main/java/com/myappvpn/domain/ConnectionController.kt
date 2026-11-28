@@ -241,7 +241,10 @@ class ConnectionController @Inject constructor(
     /** Pin [server] → Manual mode. Live hot-switches the running tunnel if needed. */
     fun pin(server: ServerProfile) = enqueue {
         if (VlessUriParser.parse(server.vlessUri) == null) {
-            throw IllegalStateException("Не удаётся разобрать конфигурацию сервера ${server.name}")
+            throw IllegalStateException(
+                VlessUriParser.unsupportedReason(server.vlessUri)?.let { "${server.name}: $it" }
+                    ?: "Не удаётся разобрать конфигурацию сервера ${server.name}"
+            )
         }
         when (leaveOpenFlux { configRepository.getServerById(server.id) != null }) {
             Leave.LEFT -> {
@@ -290,6 +293,20 @@ class ConnectionController @Inject constructor(
             lastRequested = Target.Server(pinned.id)
         }
         connectPendingSince = System.currentTimeMillis()
+    }
+
+    /**
+     * "Try again" for Auto (UI: EXHAUSTED / no internet). A live Auto session (connected or
+     * kill-switch blocked) starts its server search over at once — fresh pool for this network,
+     * tried list cleared. No session → a normal connect in the stored mode (the caller must have
+     * VPN permission, as for [connect]). A live non-Auto session is left alone.
+     */
+    fun retryAuto() = enqueue {
+        if (MyVpnService.requestAutoRetry()) {
+            Log.i(TAG, "Auto retry requested")
+            return@enqueue
+        }
+        if (!hasSession()) connectLocked()
     }
 
     fun disconnect() = enqueue {

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="subs_status_servers">سرورها: %1$d</string>
+    <string name="subs_status_servers_dup">سرورها: %1$d (از قبل در منابع دیگر: %2$d)</string>
+    <string name="subs_status_empty">بدون سرور: %1$s</string>
+    <string name="subs_added_empty">«%1$s»: ۰ سرور — %2$s</string>
+    <string name="subs_empty_unreachable">سرور اشتراک پاسخ نمی‌دهد</string>
+    <string name="subs_empty_http">سرور اشتراک با خطای HTTP %1$d پاسخ داد</string>
+    <string name="subs_empty_body">پاسخ خالی</string>
+    <string name="subs_empty_html">به جای فهرست سرورها یک صفحه وب (HTML) دریافت شد — لینک را بررسی کنید</string>
+    <string name="subs_empty_format">قالب پشتیبانی نمی‌شود (لینک‌های vless/trojan/ss/hysteria2 یا Xray JSON لازم است)</string>
+    <string name="subs_empty_protocols">پروتکل‌ها پشتیبانی نمی‌شوند: %1$s</string>
+    <string name="subs_empty_plaintext">همه سرورها بدون رمزگذاری هستند (Xray اجازه نمی‌دهد)</string>
+    <string name="subs_empty_ss_plugin">افزونه‌های ss پشتیبانی نمی‌شوند</string>
+    <string name="subs_empty_mixed">هیچ سروری قابل استفاده نیست (%1$s)</string>
+    <string name="subs_empty_xray_json">Xray JSON: سرور قابل استفاده‌ای نیست (%1$s)</string>
+    <string name="subs_empty_filtered">همه سرورها از کشورهایی هستند که برنامه استفاده نمی‌کند</string>
+    <string name="subs_reject_plaintext">بدون رمزگذاری: %1$d</string>
+    <string name="subs_reject_ss_plugin">افزونه ss: %1$d</string>
+    <string name="subs_reject_protocol">پروتکل دیگر: %1$d</string>
+    <string name="subs_reject_invalid">لینک نامعتبر: %1$d</string>
+</resources>

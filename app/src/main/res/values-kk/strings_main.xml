@@ -39,6 +39,19 @@
     <string name="home_status_blocked">Байланыс үзілді — трафик қорғалған, қайта қосылуда…</string>
     <string name="home_status_error">Қосылу қатесі</string>
     <string name="home_status_disconnected">Қорғалмаған</string>
+    <!-- App-path check (DNS via the tunnel + TLS): tunnel up ≠ apps have internet -->
+    <string name="home_status_checking">Интернетке қолжетімділік тексерілуде…</string>
+    <string name="home_status_connected_checking">Қосылды, тексерілуде…</string>
+    <string name="home_status_no_internet">Қосылды, бірақ интернет жоқ</string>
+    <string name="home_no_internet_manual">Бұл сервер арқылы интернетке қолжетімділік жоқ</string>
+    <!-- Auto: honest search states (SEARCHING / EXHAUSTED) -->
+    <string name="home_status_exhausted">Жұмыс істейтін сервер табылмады</string>
+    <string name="home_searching_progress">Жұмыс істейтін сервер ізделуде… (%2$d ішінен %1$d тексерілді)</string>
+    <string name="home_exhausted_retry_at">Бұл желіде жұмыс істейтін сервер табылмады. Қайта іздеу: %1$s</string>
+    <string name="home_exhausted_retrying">Бұл желіде жұмыс істейтін сервер табылмады. Қайта іздеп жатырмыз…</string>
+    <string name="home_retry_now">Қазір қайталау</string>
+    <string name="home_exhausted_hint">Басқа желіні (Wi-Fi/мобильді) қолданып көріңіз немесе өз жазылымыңызды қосыңыз</string>
+    <string name="home_pick_other_server">Басқа сервер</string>
     <string name="home_hotspot_title">Хотспот арқылы бөлісу</string>
     <string name="home_hotspot_subtitle">HTTP %1$s:%2$d · нұсқаулық үшін түртіңіз</string>
     <string name="home_mode_auto">Авто</string>

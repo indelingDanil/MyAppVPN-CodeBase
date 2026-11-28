@@ -17,7 +17,7 @@
     <string name="settings_killswitch_subtitle">اگر تونل قطع شود ترافیک مسدود می‌شود — IP واقعی شما فاش نمی‌شود</string>
     <string name="settings_killswitch_off_warning">⚠ خاموش: اگر تونل قطع شود، ترافیک ممکن است مستقیم و بدون VPN عبور کند.</string>
     <string name="settings_tls_fragment_title">دور زدن DPI (تکه‌تکه کردن TLS)</string>
-    <string name="settings_tls_fragment_subtitle">ابتدای اتصال TLS به سرور را تکه‌تکه می‌کند تا DPI ساده نتواند نام سرور را بخواند. اگر اپراتور شما اتصال‌ها را مسدود می‌کند ممکن است کمک کند؛ اتصال ممکن است کندتر شود. به‌طور پیش‌فرض خاموش است.</string>
+    <string name="settings_tls_fragment_subtitle">ابتدای اتصال TLS را برای سرورهای دارای TLS معمولی تکه‌تکه می‌کند تا DPI ساده نتواند نام سرور را بخواند. روی سرورهای REALITY اثری ندارد. ممکن است برقراری اتصال را کندتر کند. به‌طور پیش‌فرض خاموش است.</string>
     <string name="settings_split_title">تونل‌زنی تفکیکی</string>
     <string name="settings_split_subtitle">برنامه‌هایی را انتخاب کنید که بدون VPN کار می‌کنند</string>
     <string name="settings_split_manage_title">انتخاب برنامه‌ها</string>
@@ -30,7 +30,7 @@
     <string name="settings_about_version">نسخه</string>
     <string name="settings_about_sources">منابع سرور</string>
     <string name="settings_about_sources_value">MyAppVPN + سفارشی</string>
-    <string name="settings_about_protocol">پروتکل</string>
+    <string name="settings_about_protocol">پروتکل‌ها</string>
 
     <!-- Split tunneling -->
     <string name="split_title">تونل‌زنی تفکیکی</string>
@@ -76,6 +76,12 @@
     <string name="subs_delete_title">اشتراک حذف شود؟</string>
     <string name="subs_delete_confirm">حذف</string>
     <string name="subs_cancel">لغو</string>
+    <string name="subs_ua_toggle">User-Agent سفارشی</string>
+    <string name="subs_ua_auto">خودکار</string>
+    <string name="subs_ua_help">خالی بگذارید تا برنامه خودش انتخاب کند. اگر ارائه‌دهنده فقط برنامه‌های خاصی را می‌پذیرد، آن را وارد کنید.</string>
+    <string name="subs_ua_edit_title">User-Agent اشتراک</string>
+    <string name="subs_ua_save">ذخیره</string>
+    <string name="subs_cd_edit_ua">User-Agent برای %1$s</string>
     <string name="subs_disable_last_title">آخرین منبع غیرفعال شود؟</string>
     <string name="subs_last_source_warning">بدون منبع، فهرست سرورها خالی می‌شود.</string>
     <string name="subs_disable_confirm">غیرفعال کردن</string>
@@ -83,15 +89,15 @@
     <!-- DNS -->
     <string name="dns_title">سرورهای DNS</string>
     <string name="dns_cd_back">بازگشت</string>
-    <string name="dns_summary_default">پیش‌فرض (Cloudflare، Google DoH)</string>
+    <string name="dns_summary_default">پیش‌فرض (Cloudflare، Google، Quad9 DoH)</string>
     <string name="dns_intro">سرورهای DNS دلخواه شما. درخواست‌ها از طریق تونل VPN ارسال می‌شوند. تغییرات در حین اتصال بلافاصله اعمال می‌شوند.</string>
     <string name="dns_order_hint">ترتیب مهم است: سرورها از بالا به پایین پرسیده می‌شوند. حداکثر %1$d سرور در مجموع، و حداکثر %2$d سرور فعال همزمان.</string>
     <string name="dns_added_disabled">به‌صورت غیرفعال اضافه شد: حداکثر %1$d سرور می‌توانند همزمان فعال باشند</string>
     <string name="dns_add_button">افزودن سرور</string>
     <string name="dns_presets_label">افزودن:</string>
     <string name="dns_preset_already_added">قبلاً اضافه شده</string>
-    <string name="dns_list_empty">فهرست خالی است — از سرورهای پیش‌فرض استفاده می‌شود (Cloudflare، Google DoH).</string>
-    <string name="dns_all_disabled">همه سرورها غیرفعال هستند — از سرورهای پیش‌فرض استفاده می‌شود (Cloudflare، Google DoH).</string>
+    <string name="dns_list_empty">فهرست خالی است — از سرورهای پیش‌فرض استفاده می‌شود (Cloudflare، Google، Quad9 DoH).</string>
+    <string name="dns_all_disabled">همه سرورها غیرفعال هستند — از سرورهای پیش‌فرض استفاده می‌شود (Cloudflare، Google، Quad9 DoH).</string>
     <string name="dns_ipv6_title">پاسخ‌های IPv6 (AAAA)</string>
     <string name="dns_ipv6_on">بازگرداندن آدرس‌های IPv4 و IPv6</string>
     <string name="dns_ipv6_off">فقط IPv4 (توصیه‌شده)</string>
@@ -101,7 +107,7 @@
     <string name="dns_delete_confirm">حذف</string>
     <string name="dns_cancel">لغو</string>
     <string name="dns_reset_title">DNS بازنشانی شود؟</string>
-    <string name="dns_reset_message">فهرست پاک می‌شود و از سرورهای پیش‌فرض (Cloudflare، Google DoH) استفاده خواهد شد. پاسخ‌های IPv6 خاموش می‌شوند.</string>
+    <string name="dns_reset_message">فهرست پاک می‌شود و از سرورهای پیش‌فرض (Cloudflare، Google، Quad9 DoH) استفاده خواهد شد. پاسخ‌های IPv6 خاموش می‌شوند.</string>
     <string name="dns_reset_confirm">بازنشانی</string>
     <string name="dns_cd_move_up">انتقال %1$s به بالا</string>
     <string name="dns_cd_move_down">انتقال %1$s به پایین</string>
@@ -176,4 +182,11 @@
     <string name="settings_language_dialog_title">زبان برنامه</string>
     <string name="settings_language_system">پیش‌فرض سیستم</string>
     <string name="settings_language_cancel">لغو</string>
+    <!-- Developer report (self-test) -->
+    <string name="settings_section_diagnostics">عیب‌یابی</string>
+    <string name="dev_report_button">گزارش برای توسعه‌دهنده</string>
+    <string name="dev_report_title">گزارش برای توسعه‌دهنده</string>
+    <string name="dev_report_subtitle">خودآزمایی حدود ۳۰ ثانیه: چرا اینترنت از طریق VPN کار نمی‌کند. بدون کلیدها و نشانی سرورها</string>
+    <string name="dev_report_running">در حال بررسی… حدود ۳۰ ثانیه</string>
+    <string name="dev_report_home_button">اینترنت ندارید؟ گزارش برای توسعه‌دهنده</string>
 </resources>

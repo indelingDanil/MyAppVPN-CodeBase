@@ -25,7 +25,8 @@ JNIEXPORT jint JNICALL
 Java_com_myappvpn_util_NativeHelper_startTun2Socks(
         JNIEnv *env, jclass /*cls*/,
         jstring jBinary, jint tunFd, jint socksPort,
-        jstring jProxyUser, jstring jProxyPass, jstring jOwnerSocket)
+        jstring jProxyUser, jstring jProxyPass, jstring jOwnerSocket,
+        jintArray jLogFdOut)
 {
     const char *binary = env->GetStringUTFChars(jBinary, nullptr);
     if (!binary) { LOGE("null binary string"); return -1; }
@@ -70,15 +71,32 @@ Java_com_myappvpn_util_NativeHelper_startTun2Socks(
         LOGI("Cleared FD_CLOEXEC on fd=%d", (int)tunFd);
     }
 
+    // Optional log pipe: the child's stdout+stderr → pipe; the parent hands the read end to
+    // Kotlin (developer-report ring buffer). Both ends O_CLOEXEC; the child dup2()s the write
+    // end onto 1/2 (dup2 clears CLOEXEC on the new fds).
+    int logPipe[2] = {-1, -1};
+    if (jLogFdOut && env->GetArrayLength(jLogFdOut) >= 1) {
+        if (pipe2(logPipe, O_CLOEXEC) == -1) {
+            LOGE("pipe2 failed: %s", strerror(errno));
+            logPipe[0] = logPipe[1] = -1;
+        }
+    }
+
     pid_t pid = fork();
     if (pid < 0) {
         LOGE("fork() failed: %s", strerror(errno));
+        if (logPipe[0] >= 0) { close(logPipe[0]); close(logPipe[1]); }
         env->ReleaseStringUTFChars(jBinary, binary);
         return -1;
     }
 
     if (pid == 0) {
         // ── Child process ──────────────────────────────────────────────────
+        if (logPipe[1] >= 0) {
+            dup2(logPipe[1], STDOUT_FILENO);
+            dup2(logPipe[1], STDERR_FILENO);
+            // The original pipe fds (> 2) are closed by the loop below.
+        }
         // Close all inherited fds except stdin/stdout/stderr and tunFd.
         // The parent app has 100+ open fds; leaving them in tun2socks causes
         // "too many open files" when tun2socks tries to create new sockets.
@@ -110,7 +128,9 @@ Java_com_myappvpn_util_NativeHelper_startTun2Socks(
         argv[argc++] = const_cast<char*>(binary);
         argv[argc++] = const_cast<char*>("-device");   argv[argc++] = fd_arg;
         argv[argc++] = const_cast<char*>("-proxy");    argv[argc++] = proxy_arg;
-        argv[argc++] = const_cast<char*>("-loglevel"); argv[argc++] = const_cast<char*>("error");
+        // warn (not error) when the output is captured: dial failures land in the report's tail.
+        argv[argc++] = const_cast<char*>("-loglevel");
+        argv[argc++] = const_cast<char*>(logPipe[1] >= 0 ? "warn" : "error");
         if (owner_arg[0] != '\0') {
             argv[argc++] = const_cast<char*>("-owner-socket"); argv[argc++] = owner_arg;
         }
@@ -125,6 +145,12 @@ Java_com_myappvpn_util_NativeHelper_startTun2Socks(
     // Re-set FD_CLOEXEC in parent so future child processes don't inherit it
     if (flags != -1) {
         fcntl((int)tunFd, F_SETFD, flags | FD_CLOEXEC);
+    }
+
+    if (logPipe[0] >= 0) {
+        close(logPipe[1]);   // only the child writes; EOF on the read end once it exits
+        jint rd = (jint)logPipe[0];
+        env->SetIntArrayRegion(jLogFdOut, 0, 1, &rd);
     }
 
     LOGI("process started: pid=%d owner-check=%s", pid, owner_arg[0] ? "on" : "off");

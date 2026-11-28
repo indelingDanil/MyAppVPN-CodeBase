@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ru_bypass_title">Ресей қолданбалары VPN-сіз</string>
+    <string name="ru_bypass_subtitle">Банктер, Госуслуги, Яндекс, маркетплейстер және ресейлік сайттар VPN-сіз жұмыс істейді</string>
+    <string name="ru_bypass_include_hint">«Тек таңдалғандар VPN арқылы» режимінде ресейлік қолданбалар тізіміңізден алынып тасталады. Тізімде тек ресейлік қолданбалар болса, ол өзгермейді</string>
+    <string name="ru_bypass_found_title">Табылған қолданбалар</string>
+    <plurals name="ru_bypass_found_count">
+        <item quantity="one">%d қолданба табылды</item>
+        <item quantity="other">%d қолданба табылды</item>
+    </plurals>
+    <string name="ru_bypass_none_found">Ресей қолданбалары табылмады</string>
+    <string name="ru_bypass_dialog_title">VPN-сіз жұмыс істейді</string>
+    <string name="ru_bypass_dialog_hint">Қолданба VPN арқылы жұмыс істеуі үшін белгіні алып тастаңыз</string>
+    <string name="ru_bypass_browser_note">Браузер: ондағы ресейлік сайттар бәрібір тікелей ашылады; бүкіл браузер VPN-сіз жұмыс істеуі үшін белгілеңіз</string>
+    <string name="ru_bypass_dialog_close">Жабу</string>
+</resources>

@@ -17,8 +17,8 @@ android {
         minSdk = 26
         targetSdk = 34
         // Per-ABI APKs get versionCode * 10 + 1 (armeabi-v7a) / + 2 (arm64-v8a), see androidComponents.
-        versionCode = 19
-        versionName = "2.3.0"
+        versionCode = 20
+        versionName = "2.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Personal tester builds: ./gradlew assembleDebug -PofPresetUrl=… -PofPresetToken=… (empty = none).
@@ -167,4 +167,9 @@ dependencies {
     implementation(libs.zxing.core)
 
     debugImplementation(libs.androidx.ui.tooling)
+
+    // JVM unit tests (org.json: real implementation instead of the android.jar stubs)
+    testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
+    testImplementation(libs.org.json)
 }

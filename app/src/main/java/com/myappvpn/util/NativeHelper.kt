@@ -9,11 +9,14 @@ object NativeHelper {
      * Fork + exec tun2socks via native code. Returns child PID or -1 on error.
      * [ownerSocket]: abstract socket name of [com.myappvpn.service.OwnerUidServer]; non-empty →
      * `-owner-socket <name>` (per-flow socket-owner check, GitHub issue #8).
+     * [logFdOut]: non-null (size ≥ 1) → the child's stdout+stderr go to a pipe (and tun2socks runs
+     * with `-loglevel warn`); its read end is stored in `logFdOut[0]` (caller owns it, -1 = no pipe).
      */
     @JvmStatic external fun startTun2Socks(
         binary: String, tunFd: Int, socksPort: Int,
         proxyUser: String? = null, proxyPass: String? = null,
         ownerSocket: String? = null,
+        logFdOut: IntArray? = null,
     ): Int
 
     /**

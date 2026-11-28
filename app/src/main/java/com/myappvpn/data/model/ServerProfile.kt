@@ -6,7 +6,9 @@ import androidx.room.PrimaryKey
 @Entity(tableName = "servers")
 data class ServerProfile(
     @PrimaryKey val id: String,         // VlessUriParser.stableId: md5 of normalized identity (no #name)
-    // (vlessUri below holds the raw share link of ANY supported protocol — vless:// or hysteria2://)
+    // (vlessUri below holds the raw share link of ANY supported protocol — vless://, hysteria2://,
+    //  trojan://, ss:// — or, for a server from an Xray-JSON subscription, its sanitized canonical
+    //  outbound JSON "{…}"; id = md5 of that JSON. VlessUriParser.parse handles both.)
     val name: String,                   // e.g. "🇩🇪 DE #12"
     val flag: String,                   // country flag emoji
     val country: String,                // "Germany", "Russia", etc.
@@ -29,11 +31,24 @@ data class ServerProfile(
     val consecutiveFailures: Int = 0,
     val handshakeOk: Boolean = false,
     val verifiedAt: Long = 0L,
-    // DB v6: share-link protocol — "vless" (every row from before v6) or "hysteria2" (QUIC/UDP).
+    // DB v6: share-link protocol — "vless" (every row from before v6), "hysteria2" (QUIC/UDP),
+    // "trojan" / "shadowsocks" (TCP: pinged + probed like VLESS). Plain TEXT column — no migration.
     val protocol: String = VlessConfig.PROTOCOL_VLESS,
+    // DB v7: position in the source subscriptions at the last refresh (0 = first server of the
+    // first built-in list; user-added subscriptions follow, in their own order). The bot ranks
+    // its list best-first, so this is the primary Auto-pool order. [UNRANKED] until a refresh.
+    val subRank: Int = UNRANKED,
 ) {
+    companion object {
+        /** subRank of rows not (yet) ranked by a refresh — sorts after every ranked server. */
+        const val UNRANKED = 1_000_000
+    }
+
     /** Hysteria2 runs over QUIC/UDP: TCP pings and TLS-over-TCP probes don't apply to it. */
     val isHysteria2: Boolean get() = protocol == VlessConfig.PROTOCOL_HYSTERIA2
+
+    /** "VLESS" / "Trojan" / "SS" / "Hysteria2" — shown next to the server name. */
+    val protocolLabel: String get() = VlessConfig.protocolLabel(protocol)
 
     /** TCP+Reality bypasses carrier DPI — best for mobile internet. */
     val isTcpReality: Boolean get() = transport == "tcp" && security == "reality"

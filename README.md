@@ -37,7 +37,7 @@ This repository holds the full source of **[MyAppVPN](https://github.com/indelin
 ```
 
 - **App** (`app/`) — Kotlin, Jetpack Compose, Hilt, Room, DataStore, WorkManager. Fetches subscriptions, parses `vless://` links, checks servers, builds the Xray config and runs `MyVpnService` (watchdog, failover, kill switch, split tunneling, hotspot sharing).
-- **Xray** — `libcore.so` is Xray-core **v26.2.6**, started with `ProcessBuilder` (`run -c config.json`). It exposes a password-protected SOCKS5 inbound on a random loopback port.
+- **Xray** — `libcore.so` is Xray-core **v26.11.9**, started with `ProcessBuilder` (`run -c config.json`). It exposes a password-protected SOCKS5 inbound on a random loopback port.
 - **tun2socks** — `libnetstack.so` is our **tun2socks-owner** build: [tun2socks v2.6.0](https://github.com/xjasonlyu/tun2socks) (MIT) plus a per-flow **owner check**. It is started through a small JNI `fork()+exec()` helper (`app/src/main/cpp/tun_helper.cpp`) so it inherits the TUN file descriptor.
 - **Owner check** — for every new TCP connection / UDP session, tun2socks asks the app over an abstract Unix socket which UID owns the flow (`ConnectivityManager.getConnectionOwnerUid`, Android 10+). Flows from apps outside the VPN that bound to `tun0` are dropped ([issue #8](https://github.com/indelingDanil/MyAppVPN/issues/8)). See `OwnerUidServer.kt` and `tun2socks-owner/owner/`.
 - **OpenFlux bridge** — `libofbridge.so` is a Go SOCKS5 server (CONNECT only, loopback, auth) that links the [OpenFlux core](https://github.com/p1neappleXpress/OpenFlux) **v0.17.1** (GPL-3.0). By default it tunnels streams to your own exit over the resumable v2 protocol (`openflux-bridge/PROTOCOL-v2.md`); `-transport mailru|cups|session` switches to the core's carriers and `openflux://` links. It also has a `-diag` mode used by the in-app connection diagnostics.
@@ -90,7 +90,7 @@ git clone https://github.com/indelingDanil/MyAppVPN-CodeBase.git
 cd MyAppVPN-CodeBase
 ```
 
-`geoip.dat` and `geosite.dat` are not tracked, but they are required: the APK builds without them, yet Xray will not start (the config uses `geoip:private`). Take them from an [Xray-core release](https://github.com/XTLS/Xray-core/releases/tag/v26.2.6) archive and put them into `app/src/main/assets/xray/`. The app copies them to its files directory on first start; the Xray config uses `geoip:private`.
+`geoip.dat` and `geosite.dat` are not tracked, but they are required: the APK builds without them, yet Xray will not start (the config uses `geoip:private`). Take them from the latest [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest) release (not the Xray-core zip: its geoip lacks tags the routing uses) and put them into `app/src/main/assets/xray/`. The app extracts them to its files directory and updates them weekly from the same project (checksum-verified and checked with `xray run -test` before use; Settings → Diagnostics → Routing databases).
 
 ### 2. Build the APKs
 
@@ -142,9 +142,22 @@ cd openflux-bridge
 
 Both scripts locate the newest NDK under `$ANDROID_HOME/ndk` (set `ANDROID_NDK` to override) and use `GO` if set. On Windows run them from Git Bash. The bridge needs `-checklinkname=0`, which the script already passes (the OpenFlux core's dependencies use `go:linkname`).
 
-### `libcore.so` — Xray-core v26.2.6
+### `libcore.so` — Xray-core v26.11.9
 
-Unmodified Xray-core, renamed. No build script is kept for it: use the Android build from the [v26.2.6 release](https://github.com/XTLS/Xray-core/releases/tag/v26.2.6), or build `./main` from the Xray-core source with the NDK clang for the target ABI (see the "One-line Compilation" section of the Xray README), then copy the binary to `app/src/main/jniLibs/<abi>/libcore.so`.
+Unmodified Xray-core, renamed. No build script is kept for it.
+
+- **arm64-v8a**: the `xray` binary from `Xray-android-arm64-v8a.zip` of the [v26.11.9 release](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9) (check the `.dgst` SHA-256).
+- **armeabi-v7a**: the release has no 32-bit Android build, and the `linux-arm32` one does not work on Android (it expects `/etc/resolv.conf`), so it is built from source with NDK 28.2, API 26 (our minSdk), using the flags of the Android job in Xray's `release.yml` (Git Bash):
+
+```bash
+git clone --depth 1 -b v26.11.9 https://github.com/XTLS/Xray-core.git && cd Xray-core
+export GOTOOLCHAIN=go1.27.3 CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7
+export CC="$LOCALAPPDATA/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/windows-x86_64/bin/armv7a-linux-androideabi26-clang.cmd"
+go mod download && go mod verify
+go build -o libcore.so -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=$(git rev-parse --short HEAD) -s -w -buildid= -checklinkname=0 -extldflags=-Wl,--pack-dyn-relocs=android" -v ./main
+```
+
+Copy the binary to `app/src/main/jniLibs/<abi>/libcore.so`.
 
 ## Tests
 
@@ -167,7 +180,7 @@ Third-party components and their notices:
 | [OpenFlux core](https://github.com/p1neappleXpress/OpenFlux) v0.17.1 and its dependencies | GPL-3.0 (+ MIT / BSD / Apache-2.0 deps) | [`openflux-bridge/NOTICE`](openflux-bridge/NOTICE) |
 | pion/sctp v1.11.3, OpenFlux-patched copy | MIT | [`openflux-bridge/third_party/sctp/LICENSE`](openflux-bridge/third_party/sctp/LICENSE) |
 | [tun2socks](https://github.com/xjasonlyu/tun2socks) v2.6.0 | MIT | [`tun2socks-owner/NOTICE`](tun2socks-owner/NOTICE), [`tun2socks-owner/LICENSE.tun2socks`](tun2socks-owner/LICENSE.tun2socks) |
-| [Xray-core](https://github.com/XTLS/Xray-core) v26.2.6 | MPL-2.0 | [`app/src/main/assets/xray/LICENSE`](app/src/main/assets/xray/LICENSE) |
+| [Xray-core](https://github.com/XTLS/Xray-core) v26.11.9 | MPL-2.0 | [`app/src/main/assets/xray/LICENSE`](app/src/main/assets/xray/LICENSE) |
 
 Android libraries and their versions are listed in [`gradle/libs.versions.toml`](gradle/libs.versions.toml).
 

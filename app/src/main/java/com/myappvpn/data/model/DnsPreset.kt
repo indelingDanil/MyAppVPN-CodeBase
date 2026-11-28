@@ -35,13 +35,19 @@ object DnsPresets {
         "dns.adguard-dns.com" to listOf("94.140.14.14", "94.140.15.15"),
     )
 
-    /** Used when the user list is empty / everything is disabled — identical to the pre-3b behaviour. */
+    /**
+     * Used when the user list is empty / everything is disabled. IP-based DoH only (no bootstrap).
+     * [com.myappvpn.util.DnsConfigInjector] races them together with the plain-UDP fallback
+     * ([com.myappvpn.util.DnsConfigInjector.PLAIN_FALLBACK_SERVERS]) in ONE parallel group, so
+     * keep these non-filtering public resolvers (a filtering one would be bypassed by the race).
+     */
     val DEFAULT_SERVERS: List<String> = listOf(
         "https://1.1.1.1/dns-query",
         "https://8.8.8.8/dns-query",
+        "https://9.9.9.9/dns-query",
     )
 
-    const val DEFAULT_SUMMARY = "По умолчанию (Cloudflare, Google DoH)"
+    const val DEFAULT_SUMMARY = "По умолчанию (Cloudflare, Google, Quad9 DoH)"
 
     fun byAddress(address: String): DnsPreset? = ALL.firstOrNull { it.address == address }
 }

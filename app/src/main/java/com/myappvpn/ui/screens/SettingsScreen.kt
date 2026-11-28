@@ -17,7 +17,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import com.myappvpn.data.datastore.AppPreferences
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,6 +36,8 @@ import com.myappvpn.ui.theme.*
 import com.myappvpn.ui.viewmodel.DnsViewModel
 import com.myappvpn.ui.viewmodel.OpenFluxViewModel
 import com.myappvpn.ui.viewmodel.SettingsViewModel
+import com.myappvpn.ui.viewmodel.DevReportViewModel
+import com.myappvpn.ui.components.DevReportDialogHost
 import com.myappvpn.util.AppLocale
 
 @Composable
@@ -46,14 +50,30 @@ fun SettingsScreen(
     /** Optional: when wired in the NavGraph, the "Раздача" section links to the setup guide. */
     onNavigateToHotspotSetup: (() -> Unit)? = null,
     onNavigateToOpenFlux: () -> Unit = {},
-    openFluxViewModel: OpenFluxViewModel = hiltViewModel()
+    openFluxViewModel: OpenFluxViewModel = hiltViewModel(),
+    devReportViewModel: DevReportViewModel = hiltViewModel()
 ) {
+    val devReportRunning by devReportViewModel.running.collectAsStateWithLifecycle()
     val openfluxEnabled by openFluxViewModel.enabled.collectAsStateWithLifecycle()
     val dnsSummary by dnsViewModel.summary.collectAsStateWithLifecycle()
     // null = still loading from DataStore → rows show a neutral placeholder instead of a Switch.
     val autoConnect by viewModel.autoConnect.collectAsStateWithLifecycle()
     val hotspotSharing by viewModel.hotspotSharing.collectAsStateWithLifecycle()
     val splitTunnelEnabled by viewModel.splitTunnelEnabled.collectAsStateWithLifecycle()
+    val splitMode by viewModel.splitTunnelMode.collectAsStateWithLifecycle()
+    val ruBypassEnabled by viewModel.ruBypassEnabled.collectAsStateWithLifecycle()
+    val ruApps by viewModel.ruApps.collectAsStateWithLifecycle()
+    var showRuAppsDialog by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(ruBypassEnabled) {
+        if (ruBypassEnabled == true) viewModel.refreshRuApps()
+    }
+    if (showRuAppsDialog) {
+        RuAppsDialog(
+            apps = ruApps,
+            onToggle = { pkg, bypass -> viewModel.setRuAppBypass(pkg, bypass) },
+            onDismiss = { showRuAppsDialog = false }
+        )
+    }
     val killSwitchEnabled by viewModel.killSwitchEnabled.collectAsStateWithLifecycle()
     val tlsFragmentEnabled by viewModel.tlsFragmentEnabled.collectAsStateWithLifecycle()
     val vpnState by viewModel.vpnState.collectAsStateWithLifecycle()
@@ -148,6 +168,40 @@ fun SettingsScreen(
                 )
             }
             SettingsDivider()
+            SettingsSwitchItem(
+                icon = Icons.Default.AccountBalance,
+                title = stringResource(R.string.ru_bypass_title),
+                subtitle = if (ruBypassEnabled == true && splitTunnelEnabled == true &&
+                    splitMode == AppPreferences.SPLIT_MODE_INCLUDE
+                ) {
+                    stringResource(R.string.ru_bypass_subtitle) + "\n" +
+                        stringResource(R.string.ru_bypass_include_hint)
+                } else {
+                    stringResource(R.string.ru_bypass_subtitle)
+                },
+                checked = ruBypassEnabled,
+                onCheckedChange = { viewModel.setRuBypassEnabled(it) }
+            )
+            if (ruBypassEnabled == true) {
+                SettingsDivider()
+                SettingsNavigateItem(
+                    icon = Icons.Default.Checklist,
+                    title = stringResource(R.string.ru_bypass_found_title),
+                    subtitle = when (val found = ruApps) {
+                        null -> ""
+                        else -> if (found.isEmpty()) {
+                            stringResource(R.string.ru_bypass_none_found)
+                        } else {
+                            pluralStringResource(R.plurals.ru_bypass_found_count, found.size, found.size)
+                        }
+                    },
+                    onClick = {
+                        viewModel.refreshRuApps()
+                        showRuAppsDialog = true
+                    }
+                )
+            }
+            SettingsDivider()
             SettingsNavigateItem(
                 icon = Icons.Default.Dns,
                 title = stringResource(R.string.settings_dns_title),
@@ -217,6 +271,21 @@ fun SettingsScreen(
             )
         }
 
+        // Diagnostics: self-test → text report for the developer (Copy / Share).
+        SettingsSection(title = stringResource(R.string.settings_section_diagnostics)) {
+            SettingsNavigateItem(
+                icon = Icons.Default.BugReport,
+                title = stringResource(R.string.dev_report_button),
+                subtitle = stringResource(
+                    if (devReportRunning) R.string.dev_report_running else R.string.dev_report_subtitle
+                ),
+                onClick = { if (!devReportRunning) devReportViewModel.run() }
+            )
+            SettingsDivider()
+            // geoip/geosite: current version + "Обновить базы" (weekly auto-update otherwise).
+            GeoDataSettingsItem()
+        }
+
         // About
         SettingsSection(title = stringResource(R.string.settings_section_about)) {
             SettingsInfoItem(
@@ -242,6 +311,8 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
     }
+
+    DevReportDialogHost(devReportViewModel)
 
     if (showThemeDialog) {
         ThemeDialog(

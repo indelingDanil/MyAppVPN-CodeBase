@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="subs_status_servers">Sunucular: %1$d</string>
+    <string name="subs_status_servers_dup">Sunucular: %1$d (diğer kaynaklarda zaten var: %2$d)</string>
+    <string name="subs_status_empty">Sunucu yok: %1$s</string>
+    <string name="subs_added_empty">“%1$s”: 0 sunucu — %2$s</string>
+    <string name="subs_empty_unreachable">abonelik sunucusu yanıt vermiyor</string>
+    <string name="subs_empty_http">abonelik sunucusu HTTP %1$d hatası döndürdü</string>
+    <string name="subs_empty_body">boş yanıt</string>
+    <string name="subs_empty_html">sunucu listesi yerine bir web sayfası (HTML) geldi — bağlantıyı kontrol edin</string>
+    <string name="subs_empty_format">desteklenmeyen biçim (vless/trojan/ss/hysteria2 bağlantıları veya Xray JSON gerekli)</string>
+    <string name="subs_empty_protocols">desteklenmeyen protokoller: %1$s</string>
+    <string name="subs_empty_plaintext">tüm sunucular şifresiz (Xray buna izin vermiyor)</string>
+    <string name="subs_empty_ss_plugin">ss eklentileri desteklenmiyor</string>
+    <string name="subs_empty_mixed">kullanılabilir sunucu yok (%1$s)</string>
+    <string name="subs_empty_xray_json">Xray JSON: kullanılabilir sunucu yok (%1$s)</string>
+    <string name="subs_empty_filtered">tüm sunucular uygulamanın kullanmadığı ülkelerden</string>
+    <string name="subs_reject_plaintext">şifresiz: %1$d</string>
+    <string name="subs_reject_ss_plugin">ss eklentisi: %1$d</string>
+    <string name="subs_reject_protocol">başka protokol: %1$d</string>
+    <string name="subs_reject_invalid">geçersiz bağlantı: %1$d</string>
+</resources>

@@ -91,6 +91,9 @@ class HomeViewModel @Inject constructor(
     /** True while the service is applying a live mode/server switch. */
     val switching: StateFlow<Boolean> = MyVpnService.switching
 
+    /** Do apps get internet through the tunnel (app-path check)? See [AppPathHealth]. */
+    val appPathHealth: StateFlow<com.myappvpn.service.AppPathHealth> = MyVpnService.appPathHealth
+
     /** Live hotspot-sharing endpoints (null = not sharing in this session). */
     val hotspotInfo: StateFlow<HotspotInfo?> = MyVpnService.hotspotInfo
 
@@ -177,6 +180,9 @@ class HomeViewModel @Inject constructor(
 
     /** Switch to Auto (live, under the running tunnel if connected). */
     fun setAuto() = controller.setAuto()
+
+    /** Auto found no working server on this network: search again now (not at the scheduled time). */
+    fun retryAuto() = controller.retryAuto()
 
     /** Pin a server → Manual (live hot-switch if connected). */
     fun pin(server: ServerProfile) = controller.pin(server)

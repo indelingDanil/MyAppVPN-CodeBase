@@ -17,7 +17,7 @@
     <string name="settings_killswitch_subtitle">Tünel koparsa trafiği engeller — gerçek IP adresiniz sızmaz</string>
     <string name="settings_killswitch_off_warning">⚠ Kapalı: tünel koparsa trafik VPN\'i atlayarak doğrudan gidebilir.</string>
     <string name="settings_tls_fragment_title">DPI atlatma (TLS parçalama)</string>
-    <string name="settings_tls_fragment_subtitle">Sunucuya yapılan TLS bağlantısının başlangıcını böler, böylece basit DPI sunucu adını okuyamaz. Operatörünüz bağlantıları engelliyorsa yardımcı olabilir; bağlanma yavaşlayabilir. Varsayılan olarak kapalı.</string>
+    <string name="settings_tls_fragment_subtitle">Normal TLS kullanan sunucularda TLS bağlantısının başlangıcını böler, böylece basit DPI sunucu adını okuyamaz. REALITY sunucularını etkilemez. Bağlanmayı yavaşlatabilir. Varsayılan olarak kapalı.</string>
     <string name="settings_split_title">Bölünmüş tünel</string>
     <string name="settings_split_subtitle">VPN olmadan çalışacak uygulamaları seçin</string>
     <string name="settings_split_manage_title">Uygulamaları seç</string>
@@ -30,7 +30,7 @@
     <string name="settings_about_version">Sürüm</string>
     <string name="settings_about_sources">Sunucu kaynakları</string>
     <string name="settings_about_sources_value">MyAppVPN + özel</string>
-    <string name="settings_about_protocol">Protokol</string>
+    <string name="settings_about_protocol">Protokoller</string>
 
     <!-- Split tunneling -->
     <string name="split_title">Bölünmüş tünel</string>
@@ -76,6 +76,12 @@
     <string name="subs_delete_title">Abonelik silinsin mi?</string>
     <string name="subs_delete_confirm">Sil</string>
     <string name="subs_cancel">İptal</string>
+    <string name="subs_ua_toggle">Özel User-Agent</string>
+    <string name="subs_ua_auto">Otomatik</string>
+    <string name="subs_ua_help">Boş bırakırsanız uygulama kendisi seçer. Sağlayıcınız yalnızca belirli uygulamalara izin veriyorsa doldurun.</string>
+    <string name="subs_ua_edit_title">Abonelik User-Agent</string>
+    <string name="subs_ua_save">Kaydet</string>
+    <string name="subs_cd_edit_ua">%1$s için User-Agent</string>
     <string name="subs_disable_last_title">Son kaynak kapatılsın mı?</string>
     <string name="subs_last_source_warning">Kaynak olmadan sunucu listesi boş kalacak.</string>
     <string name="subs_disable_confirm">Kapat</string>
@@ -83,15 +89,15 @@
     <!-- DNS -->
     <string name="dns_title">DNS sunucuları</string>
     <string name="dns_cd_back">Geri</string>
-    <string name="dns_summary_default">Varsayılan (Cloudflare, Google DoH)</string>
+    <string name="dns_summary_default">Varsayılan (Cloudflare, Google, Quad9 DoH)</string>
     <string name="dns_intro">Kendi DNS sunucularınız. Sorgular VPN tünelinden geçer. Değişiklikler bağlıyken hemen uygulanır.</string>
     <string name="dns_order_hint">Sıra önemlidir: sunucular yukarıdan aşağıya sorgulanır. Toplam en fazla %1$d, aynı anda en fazla %2$d açık.</string>
     <string name="dns_added_disabled">Kapalı olarak eklendi: aynı anda en fazla %1$d sunucu açık olabilir</string>
     <string name="dns_add_button">Sunucu ekle</string>
     <string name="dns_presets_label">Ekle:</string>
     <string name="dns_preset_already_added">zaten eklendi</string>
-    <string name="dns_list_empty">Liste boş — varsayılan sunucular kullanılıyor (Cloudflare, Google DoH).</string>
-    <string name="dns_all_disabled">Tüm sunucular kapalı — varsayılan sunucular kullanılıyor (Cloudflare, Google DoH).</string>
+    <string name="dns_list_empty">Liste boş — varsayılan sunucular kullanılıyor (Cloudflare, Google, Quad9 DoH).</string>
+    <string name="dns_all_disabled">Tüm sunucular kapalı — varsayılan sunucular kullanılıyor (Cloudflare, Google, Quad9 DoH).</string>
     <string name="dns_ipv6_title">IPv6 yanıtları (AAAA)</string>
     <string name="dns_ipv6_on">IPv4 ve IPv6 adreslerini döndür</string>
     <string name="dns_ipv6_off">Yalnızca IPv4 (önerilir)</string>
@@ -101,7 +107,7 @@
     <string name="dns_delete_confirm">Sil</string>
     <string name="dns_cancel">İptal</string>
     <string name="dns_reset_title">DNS sıfırlansın mı?</string>
-    <string name="dns_reset_message">Liste temizlenecek ve varsayılan sunucular (Cloudflare, Google DoH) kullanılacak. IPv6 yanıtları kapatılacak.</string>
+    <string name="dns_reset_message">Liste temizlenecek ve varsayılan sunucular (Cloudflare, Google, Quad9 DoH) kullanılacak. IPv6 yanıtları kapatılacak.</string>
     <string name="dns_reset_confirm">Sıfırla</string>
     <string name="dns_cd_move_up">%1$s öğesini yukarı taşı</string>
     <string name="dns_cd_move_down">%1$s öğesini aşağı taşı</string>
@@ -176,4 +182,11 @@
     <string name="settings_language_dialog_title">Uygulama dili</string>
     <string name="settings_language_system">Sistem varsayılanı</string>
     <string name="settings_language_cancel">İptal</string>
+    <!-- Developer report (self-test) -->
+    <string name="settings_section_diagnostics">Tanılama</string>
+    <string name="dev_report_button">Geliştirici için rapor</string>
+    <string name="dev_report_title">Geliştirici için rapor</string>
+    <string name="dev_report_subtitle">~30 sn öz test: VPN üzerinden neden internet yok. Anahtar ve sunucu adresi içermez</string>
+    <string name="dev_report_running">Kontrol ediliyor… yaklaşık 30 saniye</string>
+    <string name="dev_report_home_button">İnternet yok mu? Geliştirici için rapor</string>
 </resources>

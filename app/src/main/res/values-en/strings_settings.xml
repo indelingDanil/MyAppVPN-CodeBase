@@ -17,7 +17,7 @@
     <string name="settings_killswitch_subtitle">Block traffic if the tunnel drops — your real IP won\'t leak</string>
     <string name="settings_killswitch_off_warning">⚠ Off: if the tunnel drops, traffic may go directly, bypassing the VPN.</string>
     <string name="settings_tls_fragment_title">DPI bypass (TLS fragmentation)</string>
-    <string name="settings_tls_fragment_subtitle">Splits the start of the TLS connection to the server so simple DPI can\'t read the server name. May help if your operator blocks connections; connecting may get slower. Off by default.</string>
+    <string name="settings_tls_fragment_subtitle">Splits the start of the TLS connection for servers with regular TLS, so simple DPI can\'t read the server name. Doesn\'t affect REALITY servers. May slow down connecting. Off by default.</string>
     <string name="settings_split_title">Split tunneling</string>
     <string name="settings_split_subtitle">Choose apps that work without the VPN</string>
     <string name="settings_split_manage_title">Choose apps</string>
@@ -30,7 +30,7 @@
     <string name="settings_about_version">Version</string>
     <string name="settings_about_sources">Server sources</string>
     <string name="settings_about_sources_value">MyAppVPN + custom</string>
-    <string name="settings_about_protocol">Protocol</string>
+    <string name="settings_about_protocol">Protocols</string>
 
     <!-- Split tunneling -->
     <string name="split_title">Split tunneling</string>
@@ -76,6 +76,12 @@
     <string name="subs_delete_title">Delete subscription?</string>
     <string name="subs_delete_confirm">Delete</string>
     <string name="subs_cancel">Cancel</string>
+    <string name="subs_ua_toggle">Custom User-Agent</string>
+    <string name="subs_ua_auto">Automatic</string>
+    <string name="subs_ua_help">Leave empty and the app picks one itself. Set it if your provider only lets certain apps in.</string>
+    <string name="subs_ua_edit_title">Subscription User-Agent</string>
+    <string name="subs_ua_save">Save</string>
+    <string name="subs_cd_edit_ua">User-Agent for %1$s</string>
     <string name="subs_disable_last_title">Disable the last source?</string>
     <string name="subs_last_source_warning">Without sources, the server list will become empty.</string>
     <string name="subs_disable_confirm">Disable</string>
@@ -83,15 +89,15 @@
     <!-- DNS -->
     <string name="dns_title">DNS servers</string>
     <string name="dns_cd_back">Back</string>
-    <string name="dns_summary_default">Default (Cloudflare, Google DoH)</string>
+    <string name="dns_summary_default">Default (Cloudflare, Google, Quad9 DoH)</string>
     <string name="dns_intro">Your own DNS servers. Queries go through the VPN tunnel. Changes apply immediately while connected.</string>
     <string name="dns_order_hint">Order matters: servers are queried top to bottom. Up to %1$d in total, at most %2$d enabled at once.</string>
     <string name="dns_added_disabled">Added as disabled: at most %1$d can be enabled at once</string>
     <string name="dns_add_button">Add server</string>
     <string name="dns_presets_label">Add:</string>
     <string name="dns_preset_already_added">already added</string>
-    <string name="dns_list_empty">The list is empty — default servers are used (Cloudflare, Google DoH).</string>
-    <string name="dns_all_disabled">All servers are disabled — default servers are used (Cloudflare, Google DoH).</string>
+    <string name="dns_list_empty">The list is empty — default servers are used (Cloudflare, Google, Quad9 DoH).</string>
+    <string name="dns_all_disabled">All servers are disabled — default servers are used (Cloudflare, Google, Quad9 DoH).</string>
     <string name="dns_ipv6_title">IPv6 answers (AAAA)</string>
     <string name="dns_ipv6_on">Return IPv4 and IPv6 addresses</string>
     <string name="dns_ipv6_off">IPv4 only (recommended)</string>
@@ -101,7 +107,7 @@
     <string name="dns_delete_confirm">Delete</string>
     <string name="dns_cancel">Cancel</string>
     <string name="dns_reset_title">Reset DNS?</string>
-    <string name="dns_reset_message">The list will be cleared and the default servers (Cloudflare, Google DoH) will be used. IPv6 answers will be turned off.</string>
+    <string name="dns_reset_message">The list will be cleared and the default servers (Cloudflare, Google, Quad9 DoH) will be used. IPv6 answers will be turned off.</string>
     <string name="dns_reset_confirm">Reset</string>
     <string name="dns_cd_move_up">Move %1$s up</string>
     <string name="dns_cd_move_down">Move %1$s down</string>
@@ -176,4 +182,11 @@
     <string name="settings_language_dialog_title">App language</string>
     <string name="settings_language_system">System default</string>
     <string name="settings_language_cancel">Cancel</string>
+    <!-- Developer report (self-test) -->
+    <string name="settings_section_diagnostics">Diagnostics</string>
+    <string name="dev_report_button">Report for the developer</string>
+    <string name="dev_report_title">Report for the developer</string>
+    <string name="dev_report_subtitle">~30 s self-test: why there\'s no internet through the VPN. No keys or server addresses</string>
+    <string name="dev_report_running">Checking… about 30 seconds</string>
+    <string name="dev_report_home_button">No internet? Report for the developer</string>
 </resources>

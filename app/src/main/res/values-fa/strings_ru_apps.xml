@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ru_bypass_title">برنامه‌های روسی بدون VPN</string>
+    <string name="ru_bypass_subtitle">بانک‌ها، گوسوسلوگی، یاندکس، فروشگاه‌های آنلاین و سایت‌های روسی مستقیم وصل می‌شوند</string>
+    <string name="ru_bypass_include_hint">در حالت «فقط انتخاب‌شده‌ها از طریق VPN» برنامه‌های روسی از فهرست شما حذف می‌شوند. اگر فهرست فقط برنامهٔ روسی داشته باشد، تغییری نمی‌کند</string>
+    <string name="ru_bypass_found_title">برنامه‌های پیدا‌شده</string>
+    <plurals name="ru_bypass_found_count">
+        <item quantity="one">%d برنامه پیدا شد</item>
+        <item quantity="other">%d برنامه پیدا شد</item>
+    </plurals>
+    <string name="ru_bypass_none_found">برنامهٔ روسی پیدا نشد</string>
+    <string name="ru_bypass_dialog_title">بدون VPN</string>
+    <string name="ru_bypass_dialog_hint">تیک برنامه را بردارید تا از طریق VPN کار کند</string>
+    <string name="ru_bypass_browser_note">مرورگر: سایت‌های روسی در آن به‌هرحال مستقیم باز می‌شوند؛ تیک بزنید تا کل مرورگر بدون VPN کار کند</string>
+    <string name="ru_bypass_dialog_close">بستن</string>
+</resources>

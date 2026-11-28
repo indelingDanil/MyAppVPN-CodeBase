@@ -39,6 +39,19 @@
     <string name="home_status_blocked">اتصال قطع شد — ترافیک محافظت می‌شود، در حال اتصال مجدد…</string>
     <string name="home_status_error">خطای اتصال</string>
     <string name="home_status_disconnected">محافظت نمی‌شود</string>
+    <!-- App-path check (DNS via the tunnel + TLS): tunnel up ≠ apps have internet -->
+    <string name="home_status_checking">در حال بررسی دسترسی به اینترنت…</string>
+    <string name="home_status_connected_checking">متصل، در حال بررسی…</string>
+    <string name="home_status_no_internet">متصل است، اما اینترنت ندارد</string>
+    <string name="home_no_internet_manual">از طریق این سرور به اینترنت دسترسی نیست</string>
+    <!-- Auto: honest search states (SEARCHING / EXHAUSTED) -->
+    <string name="home_status_exhausted">سرور فعالی پیدا نشد</string>
+    <string name="home_searching_progress">در جستجوی سرور فعال… (%1$d از %2$d بررسی شد)</string>
+    <string name="home_exhausted_retry_at">در این شبکه سرور فعالی پیدا نشد. تلاش دوباره در %1$s</string>
+    <string name="home_exhausted_retrying">در این شبکه سرور فعالی پیدا نشد. در حال جستجوی دوباره…</string>
+    <string name="home_retry_now">تلاش دوباره</string>
+    <string name="home_exhausted_hint">شبکهٔ دیگری (Wi-Fi/داده همراه) را امتحان کنید یا اشتراک خودتان را اضافه کنید</string>
+    <string name="home_pick_other_server">سرور دیگر</string>
     <string name="home_hotspot_title">اشتراک‌گذاری از طریق نقطه اتصال</string>
     <string name="home_hotspot_subtitle">HTTP %1$s:%2$d · برای دیدن راهنما ضربه بزنید</string>
     <string name="home_mode_auto">خودکار</string>

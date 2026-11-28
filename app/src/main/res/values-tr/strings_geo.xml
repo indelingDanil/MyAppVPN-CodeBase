@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="geo_update_title">Yönlendirme veritabanları</string>
+    <string name="geo_update_button">Veritabanlarını güncelle</string>
+    <string name="geo_current_bundled">Uygulamayla birlikte gelenler. Güncellemek için dokunun</string>
+    <string name="geo_current_downloaded">Güncellendi: %1$s · sürüm %2$s</string>
+    <string name="geo_last_check">Son kontrol: %1$s</string>
+    <string name="geo_update_hint">Yeni veritabanları bir sonraki bağlantıda kullanılır, yeniden başlatma gerekmez. Haftada bir kez Wi-Fi üzerinden veya şarj olurken kendiliğinden güncellenir</string>
+    <string name="geo_state_waiting">İnternet bağlantısı bekleniyor…</string>
+    <string name="geo_state_checking">Güncellemeler denetleniyor…</string>
+    <string name="geo_state_downloading">İndiriliyor…</string>
+    <string name="geo_state_validating">Dosyalar kontrol ediliyor…</string>
+    <string name="geo_state_installing">Yükleniyor…</string>
+    <string name="geo_result_updated">Veritabanları güncellendi</string>
+    <string name="geo_result_up_to_date">Zaten güncel</string>
+    <string name="geo_result_unreachable">Kaynaklara ulaşılamıyor. VPN açıkken tekrar deneyin</string>
+    <string name="geo_result_download_failed">Veritabanları indirilemedi. Daha sonra tekrar deneyin</string>
+    <string name="geo_result_invalid">İndirilen dosyalar kontrolü geçemedi, mevcut olanlar korundu</string>
+    <string name="geo_result_no_space">Cihazda yeterli boş alan yok</string>
+    <string name="geo_result_install_failed">Yüklenemedi, mevcut veritabanları korundu</string>
+</resources>

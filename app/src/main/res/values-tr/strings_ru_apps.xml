@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ru_bypass_title">Rus uygulamaları VPN\'siz</string>
+    <string name="ru_bypass_subtitle">Bankalar, Gosuslugi, Yandex, pazar yerleri ve Rus siteleri doğrudan bağlanır</string>
+    <string name="ru_bypass_include_hint">“Yalnızca seçilenler VPN\'den” modunda Rus uygulamaları listenizden çıkarılır. Listede yalnızca Rus uygulamaları varsa liste değişmez</string>
+    <string name="ru_bypass_found_title">Bulunan uygulamalar</string>
+    <plurals name="ru_bypass_found_count">
+        <item quantity="one">%d uygulama bulundu</item>
+        <item quantity="other">%d uygulama bulundu</item>
+    </plurals>
+    <string name="ru_bypass_none_found">Rus uygulaması bulunamadı</string>
+    <string name="ru_bypass_dialog_title">VPN\'siz çalışanlar</string>
+    <string name="ru_bypass_dialog_hint">Bir uygulamanın VPN\'den geçmesi için işaretini kaldırın</string>
+    <string name="ru_bypass_browser_note">Tarayıcı: içindeki Rus siteleri zaten doğrudan açılır; tüm tarayıcının VPN\'siz çalışması için işaretleyin</string>
+    <string name="ru_bypass_dialog_close">Kapat</string>
+</resources>

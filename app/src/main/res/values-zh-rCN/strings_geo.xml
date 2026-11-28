@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="geo_update_title">路由数据库</string>
+    <string name="geo_update_button">更新数据库</string>
+    <string name="geo_current_bundled">应用内置。点按即可更新</string>
+    <string name="geo_current_downloaded">更新于 %1$s · 版本 %2$s</string>
+    <string name="geo_last_check">上次检查：%1$s</string>
+    <string name="geo_update_hint">新数据库在下次连接时生效，无需重启。每周会在连接 Wi-Fi 或充电时自动更新</string>
+    <string name="geo_state_waiting">正在等待网络连接…</string>
+    <string name="geo_state_checking">正在检查更新…</string>
+    <string name="geo_state_downloading">正在下载…</string>
+    <string name="geo_state_validating">正在校验文件…</string>
+    <string name="geo_state_installing">正在安装…</string>
+    <string name="geo_result_updated">数据库已更新</string>
+    <string name="geo_result_up_to_date">已是最新版本</string>
+    <string name="geo_result_unreachable">无法访问更新源。请开启 VPN 后重试</string>
+    <string name="geo_result_download_failed">无法下载数据库，请稍后重试</string>
+    <string name="geo_result_invalid">下载的文件未通过校验，已保留当前版本</string>
+    <string name="geo_result_no_space">设备存储空间不足</string>
+    <string name="geo_result_install_failed">安装失败，已保留当前数据库</string>
+</resources>

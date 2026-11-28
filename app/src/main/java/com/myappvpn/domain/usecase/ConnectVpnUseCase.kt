@@ -7,6 +7,8 @@ import com.myappvpn.data.datastore.AppPreferences
 import com.myappvpn.data.model.ServerProfile
 import com.myappvpn.data.parser.VlessUriParser
 import com.myappvpn.data.repository.ConfigRepository
+import com.myappvpn.data.repository.NetworkKey
+import com.myappvpn.data.repository.NetworkKeyProvider
 import com.myappvpn.domain.OpenFluxEndpoint
 import com.myappvpn.service.MyVpnService
 import com.myappvpn.util.XrayConfigBuilder
@@ -18,10 +20,12 @@ class ConnectVpnUseCase @Inject constructor(
     @ApplicationContext private val context: Context,
     private val configRepository: ConfigRepository,
     private val preferences: AppPreferences,
+    private val networkKeyProvider: NetworkKeyProvider,
 ) {
     companion object {
         private const val TAG = "ConnectVpnUseCase"
-        private const val POOL_LIMIT = 50
+        /** Auto-pool size (also what MyVpnService should pass to getBalancerPool on a rebuild). */
+        const val POOL_LIMIT = 50
         // Placeholder ports only: the service picks random free loopback ports per session and
         // rewrites the socks/api inbounds (and adds hotspot inbounds / auth) in its single
         // config chokepoint (MyVpnService.prepareConfig), so the config built here is a template.
@@ -41,7 +45,10 @@ class ConnectVpnUseCase @Inject constructor(
         if (com.myappvpn.BuildConfig.DEBUG) Log.i(TAG, "Connecting (manual) to ${server.name} (${server.validationState})")
 
         val vlessConfig = VlessUriParser.parse(server.vlessUri)
-            ?: throw IllegalArgumentException("Cannot parse server URI for ${server.name}")
+            ?: throw IllegalArgumentException(
+                VlessUriParser.unsupportedReason(server.vlessUri)?.let { "${server.name}: $it" }
+                    ?: "Cannot parse server URI for ${server.name}"
+            )
 
         val hotspotSharing = preferences.hotspotSharing.first()
         val xrayJson = XrayConfigBuilder.build(vlessConfig, socksPort = TEMPLATE_SOCKS_PORT)
@@ -55,8 +62,14 @@ class ConnectVpnUseCase @Inject constructor(
      * Auto mode: build a balancer over the country-filtered, reachability-pre-filtered
      * pool and let Xray pick/seamlessly switch the active server in-core.
      */
-    suspend fun connectAuto() {
-        val spec = buildBalancerSpec()
+    suspend fun connectAuto() = connectAuto(networkKeyProvider.current())
+
+    /**
+     * Auto mode for network [net]: the pool is ordered by what worked on THIS network and skips
+     * [tried] (server ids already used this session), so a re-connect walks on to the next slice.
+     */
+    suspend fun connectAuto(net: NetworkKey, tried: Set<String> = emptySet()) {
+        val spec = buildBalancerSpec(net, tried)
         if (com.myappvpn.BuildConfig.DEBUG) Log.i(TAG, "Connecting (auto/balancer) with ${spec.poolIds.size} servers")
         startService(spec.xrayJson, spec.serverName, spec.hotspotSharing, balancerMode = true, poolIds = spec.poolIds)
     }
@@ -98,8 +111,11 @@ class ConnectVpnUseCase @Inject constructor(
      * Live switch Manual → Auto under the running TUN: the service swaps the single outbound for
      * the balancer config without tearing the tunnel down. Same config as connectAuto().
      */
-    suspend fun switchToAuto() {
-        val spec = buildBalancerSpec()
+    suspend fun switchToAuto() = switchToAuto(networkKeyProvider.current())
+
+    /** [switchToAuto] for network [net], skipping [tried] (see [connectAuto]). */
+    suspend fun switchToAuto(net: NetworkKey, tried: Set<String> = emptySet()) {
+        val spec = buildBalancerSpec(net, tried)
         if (com.myappvpn.BuildConfig.DEBUG) Log.i(TAG, "Switching to auto/balancer with ${spec.poolIds.size} servers")
         val intent = Intent(context, MyVpnService::class.java).apply {
             action = MyVpnService.ACTION_SWITCH_AUTO
@@ -111,18 +127,16 @@ class ConnectVpnUseCase @Inject constructor(
         context.startService(intent)
     }
 
-    private suspend fun buildBalancerSpec(): BalancerSpec {
+    private suspend fun buildBalancerSpec(net: NetworkKey, tried: Set<String>): BalancerSpec {
         val excluded = preferences.excludedCountries.first()
         val candidates = configRepository.getServersExcludingCountries(excluded)
         if (candidates.isEmpty()) {
             throw IllegalStateException("Нет доступных серверов (проверьте подписки / фильтр стран)")
         }
 
-        // Candidates already come ordered by latency (DB sort). Take the top N WITHOUT a
-        // live TCP sweep — the in-core observatory does the real (Telegram) probing, so the
-        // service can start immediately instead of blocking the user for 1-2 minutes first.
-        // (Hysteria2 servers get reserved slots — they have no TCP latency, see getBalancerPool.)
-        val pool = configRepository.getBalancerPool(excluded, POOL_LIMIT)
+        // Pool order / caps / exploration: BalancerPoolPolicy (per-network ledger first, then
+        // subscription rank). No live TCP sweep here — the service probes, so it starts at once.
+        val pool = configRepository.getBalancerPool(excluded, POOL_LIMIT, net, tried)
 
         // Keep server↔config pairs so the proxy-N index in the balancer config maps back to a
         // real server id (mapNotNull alone would desync indices when a server fails to parse).
@@ -134,7 +148,10 @@ class ConnectVpnUseCase @Inject constructor(
         val poolIds = ArrayList(pairs.map { it.first.id })   // index == proxy-N
 
         val hotspotSharing = preferences.hotspotSharing.first()
-        val xrayJson = XrayConfigBuilder.buildBalancer(configs, socksPort = TEMPLATE_SOCKS_PORT)
+        val xrayJson = XrayConfigBuilder.buildBalancer(
+            configs, socksPort = TEMPLATE_SOCKS_PORT,
+            hints = ConfigRepository.balancerHints(pairs.map { it.first }),
+        )
         return BalancerSpec(xrayJson, "Авто • ${configs.size} серверов", hotspotSharing, poolIds)
     }
 

@@ -39,6 +39,19 @@
     <string name="home_status_blocked">Соединение потеряно — трафик защищён, переподключение…</string>
     <string name="home_status_error">Ошибка подключения</string>
     <string name="home_status_disconnected">Не защищено</string>
+    <!-- App-path check (DNS via the tunnel + TLS): tunnel up ≠ apps have internet -->
+    <string name="home_status_checking">Проверяем доступ в интернет…</string>
+    <string name="home_status_connected_checking">Подключено, проверяем…</string>
+    <string name="home_status_no_internet">Подключено, но интернета нет</string>
+    <string name="home_no_internet_manual">Нет доступа в интернет через этот сервер</string>
+    <!-- Auto: honest search states (SEARCHING / EXHAUSTED) -->
+    <string name="home_status_exhausted">Рабочий сервер не найден</string>
+    <string name="home_searching_progress">Ищем рабочий сервер… (проверено %1$d из %2$d)</string>
+    <string name="home_exhausted_retry_at">В этой сети рабочих серверов не найдено. Повторим в %1$s</string>
+    <string name="home_exhausted_retrying">В этой сети рабочих серверов не найдено. Ищем снова…</string>
+    <string name="home_retry_now">Повторить сейчас</string>
+    <string name="home_exhausted_hint">Попробуйте другую сеть (Wi-Fi/мобильная) или добавьте свою подписку</string>
+    <string name="home_pick_other_server">Другой сервер</string>
     <string name="home_hotspot_title">Раздача через точку доступа</string>
     <string name="home_hotspot_subtitle">HTTP %1$s:%2$d · нажмите для инструкции</string>
     <string name="home_mode_auto">Авто</string>

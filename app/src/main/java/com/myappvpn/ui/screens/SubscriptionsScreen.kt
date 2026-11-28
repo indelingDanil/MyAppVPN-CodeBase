@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,6 +35,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.myappvpn.R
 import com.myappvpn.data.model.SubscriptionSource
+import com.myappvpn.data.model.SubscriptionStatus
+import com.myappvpn.data.remote.UserAgents
 import com.myappvpn.ui.theme.*
 import com.myappvpn.ui.viewmodel.SubscriptionsEvent
 import com.myappvpn.ui.viewmodel.SubscriptionsViewModel
@@ -48,11 +51,15 @@ fun SubscriptionsScreen(
     val sources = sourcesOrNull.orEmpty()
     val addError by viewModel.addError.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+    val status by viewModel.status.collectAsStateWithLifecycle()
     var newUrl by rememberSaveable { mutableStateOf("") }
+    var newUa by rememberSaveable { mutableStateOf("") }
+    var showUaField by rememberSaveable { mutableStateOf(false) }
 
     // Dialog targets (ids survive rotation; the source itself is looked up in the live list).
     var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDisableId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingUaEditId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -60,9 +67,18 @@ fun SubscriptionsScreen(
         viewModel.events.collect { event ->
             when (event) {
                 // Clear the field ONLY after the repository accepted the URL.
-                SubscriptionsEvent.Added -> newUrl = ""
+                SubscriptionsEvent.Added -> {
+                    newUrl = ""
+                    newUa = ""
+                    showUaField = false
+                }
                 SubscriptionsEvent.RefreshFailed -> snackbarHostState.showSnackbar(
                     context.getString(R.string.subs_refresh_failed)
+                )
+                is SubscriptionsEvent.AddedButEmpty -> snackbarHostState.showSnackbar(
+                    context.getString(R.string.subs_added_empty, event.name, emptySubscriptionText(context, event.reason)),
+                    withDismissAction = true,
+                    duration = SnackbarDuration.Long,
                 )
             }
         }
@@ -71,7 +87,7 @@ fun SubscriptionsScreen(
     val enabledCount = sources.count { it.enabled }
     val submit: () -> Unit = {
         val url = newUrl.trim()
-        if (url.isNotEmpty()) viewModel.addSubscription(url)
+        if (url.isNotEmpty()) viewModel.addSubscription(url, newUa.takeIf { showUaField })
     }
 
     val topBarScroll = TopAppBarDefaults.pinnedScrollBehavior()
@@ -160,6 +176,14 @@ fun SubscriptionsScreen(
                 addError?.let {
                     Text(it, color = AetherDisconnected, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp, start = 4.dp))
                 }
+                if (showUaField) {
+                    Spacer(Modifier.height(8.dp))
+                    UserAgentField(value = newUa, onValueChange = { newUa = it }, onDone = submit)
+                } else {
+                    TextButton(onClick = { showUaField = true }) {
+                        Text(stringResource(R.string.subs_ua_toggle), color = AetherTextSecondary, fontSize = 12.sp)
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = submit,
@@ -221,6 +245,7 @@ fun SubscriptionsScreen(
             items(items = sources, key = { it.id }) { source ->
                 SubscriptionRow(
                     source = source,
+                    status = if (source.enabled && !source.isBuiltin) status[source.id] else null,
                     onToggle = {
                         if (source.enabled && enabledCount == 1) {
                             pendingDisableId = source.id   // last enabled source → confirm first
@@ -228,7 +253,8 @@ fun SubscriptionsScreen(
                             viewModel.setEnabled(source.id, !source.enabled)
                         }
                     },
-                    onDelete = { pendingDeleteId = source.id }
+                    onDelete = { pendingDeleteId = source.id },
+                    onEditUa = { pendingUaEditId = source.id }
                 )
             }
         }
@@ -268,6 +294,38 @@ fun SubscriptionsScreen(
         )
     }
 
+    sources.firstOrNull { it.id == pendingUaEditId && !it.isBuiltin }?.let { target ->
+        var ua by rememberSaveable(target.id) { mutableStateOf(target.userAgent.orEmpty()) }
+        val save = {
+            viewModel.setUserAgent(target.id, ua)
+            pendingUaEditId = null
+        }
+        AlertDialog(
+            onDismissRequest = { pendingUaEditId = null },
+            containerColor = AetherSurface,
+            title = { Text(stringResource(R.string.subs_ua_edit_title), color = AetherTextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        hostOf(target),
+                        color = AetherTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    UserAgentField(value = ua, onValueChange = { ua = it }, onDone = save)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = save) { Text(stringResource(R.string.subs_ua_save), color = AetherCyan) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUaEditId = null }) {
+                    Text(stringResource(R.string.subs_cancel), color = AetherTextSecondary)
+                }
+            }
+        )
+    }
+
     pendingDisableId?.let { id ->
         AlertDialog(
             onDismissRequest = { pendingDisableId = null },
@@ -289,6 +347,40 @@ fun SubscriptionsScreen(
     }
 }
 
+/** Optional per-subscription User-Agent input; empty = automatic. */
+@Composable
+private fun UserAgentField(value: String, onValueChange: (String) -> Unit, onDone: () -> Unit) {
+    Column {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { onValueChange(it.take(UserAgents.MAX_LENGTH)) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.subs_ua_label)) },
+            placeholder = { Text(stringResource(R.string.subs_ua_auto), color = AetherTextTertiary) },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { onDone() }),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = AetherSurface,
+                unfocusedContainerColor = AetherSurface,
+                focusedBorderColor = AetherCyan.copy(alpha = 0.5f),
+                unfocusedBorderColor = AetherBorder.copy(alpha = 0.3f),
+                focusedTextColor = AetherTextPrimary,
+                unfocusedTextColor = AetherTextPrimary,
+                focusedLabelColor = AetherCyan,
+                unfocusedLabelColor = AetherTextSecondary,
+            )
+        )
+        Text(
+            stringResource(R.string.subs_ua_help),
+            color = AetherTextSecondary,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(top = 4.dp, start = 4.dp)
+        )
+    }
+}
+
 /** Host of a custom subscription URL for the delete dialog (falls back to the raw URL). */
 private fun hostOf(source: SubscriptionSource): String {
     val url = source.urls.firstOrNull() ?: return source.name
@@ -298,8 +390,10 @@ private fun hostOf(source: SubscriptionSource): String {
 @Composable
 private fun SubscriptionRow(
     source: SubscriptionSource,
+    status: SubscriptionStatus?,
     onToggle: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onEditUa: () -> Unit
 ) {
     // The whole row is the switch target; the Switch itself is display-only.
     Row(
@@ -334,9 +428,39 @@ private fun SubscriptionRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            source.userAgent?.let { ua ->
+                Text(
+                    text = stringResource(R.string.subs_ua_current, ua),
+                    color = AetherTextTertiary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            status?.let { st ->
+                val ctx = LocalContext.current
+                val why = st.empty
+                Text(
+                    text = if (why != null) stringResource(R.string.subs_status_empty, emptySubscriptionText(ctx, why))
+                    else if (st.alreadyListed > 0) stringResource(R.string.subs_status_servers_dup, st.servers, st.alreadyListed)
+                    else stringResource(R.string.subs_status_servers, st.servers),
+                    color = if (why != null) AetherDisconnected else AetherTextTertiary,
+                    fontSize = 11.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         if (!source.isBuiltin) {
             // Default IconButton size = 48dp touch target.
+            IconButton(onClick = onEditUa) {
+                Icon(
+                    Icons.Default.Edit,
+                    contentDescription = stringResource(R.string.subs_cd_edit_ua, source.name),
+                    tint = AetherTextTertiary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
             IconButton(onClick = onDelete) {
                 Icon(
                     Icons.Default.Delete,

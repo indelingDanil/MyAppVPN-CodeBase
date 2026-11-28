@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="geo_update_title">Marshrutlash bazalari</string>
+    <string name="geo_update_button">Bazalarni yangilash</string>
+    <string name="geo_current_bundled">Ilovaga oʻrnatilgan. Yangilash uchun bosing</string>
+    <string name="geo_current_downloaded">Yangilangan: %1$s · versiya %2$s</string>
+    <string name="geo_last_check">Oxirgi tekshiruv: %1$s</string>
+    <string name="geo_update_hint">Yangi bazalar keyingi ulanishda ishlatiladi, qayta ishga tushirish shart emas. Haftada bir marta Wi-Fi orqali yoki quvvatlanayotganda oʻzi yangilanadi</string>
+    <string name="geo_state_waiting">Internet ulanishi kutilmoqda…</string>
+    <string name="geo_state_checking">Yangilanishlar tekshirilmoqda…</string>
+    <string name="geo_state_downloading">Yuklab olinmoqda…</string>
+    <string name="geo_state_validating">Fayllar tekshirilmoqda…</string>
+    <string name="geo_state_installing">Oʻrnatilmoqda…</string>
+    <string name="geo_result_updated">Bazalar yangilandi</string>
+    <string name="geo_result_up_to_date">Eng soʻnggi versiya oʻrnatilgan</string>
+    <string name="geo_result_unreachable">Manbalarga ulanib boʻlmadi. VPN yoqilgan holda qayta urinib koʻring</string>
+    <string name="geo_result_download_failed">Bazalarni yuklab boʻlmadi. Keyinroq urinib koʻring</string>
+    <string name="geo_result_invalid">Yuklangan fayllar tekshiruvdan oʻtmadi, joriylari qoldirildi</string>
+    <string name="geo_result_no_space">Qurilmada boʻsh joy yetarli emas</string>
+    <string name="geo_result_install_failed">Oʻrnatib boʻlmadi, joriy bazalar qoldirildi</string>
+</resources>

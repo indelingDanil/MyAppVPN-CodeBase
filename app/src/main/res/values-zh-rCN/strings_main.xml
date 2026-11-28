@@ -39,6 +39,19 @@
     <string name="home_status_blocked">连接中断，流量仍受保护，正在重新连接…</string>
     <string name="home_status_error">连接错误</string>
     <string name="home_status_disconnected">未受保护</string>
+    <!-- App-path check (DNS via the tunnel + TLS): tunnel up ≠ apps have internet -->
+    <string name="home_status_checking">正在检查网络访问…</string>
+    <string name="home_status_connected_checking">已连接，正在检查…</string>
+    <string name="home_status_no_internet">已连接，但无法上网</string>
+    <string name="home_no_internet_manual">通过此服务器无法访问互联网</string>
+    <!-- Auto: honest search states (SEARCHING / EXHAUSTED) -->
+    <string name="home_status_exhausted">未找到可用服务器</string>
+    <string name="home_searching_progress">正在寻找可用服务器…（已检查 %1$d / %2$d）</string>
+    <string name="home_exhausted_retry_at">此网络下未找到可用服务器。将于 %1$s 重试</string>
+    <string name="home_exhausted_retrying">此网络下未找到可用服务器。正在重新查找…</string>
+    <string name="home_retry_now">立即重试</string>
+    <string name="home_exhausted_hint">可尝试切换网络（Wi-Fi/移动数据）或添加自己的订阅</string>
+    <string name="home_pick_other_server">其他服务器</string>
     <string name="home_hotspot_title">正在通过热点共享</string>
     <string name="home_hotspot_subtitle">HTTP %1$s:%2$d · 点按查看说明</string>
     <string name="home_mode_auto">自动</string>

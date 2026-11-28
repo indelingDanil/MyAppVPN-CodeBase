@@ -17,7 +17,7 @@
     <string name="settings_killswitch_subtitle">Туннель үзілсе, трафикті бұғаттайды — нақты IP мекенжайыңыз ашылып қалмайды</string>
     <string name="settings_killswitch_off_warning">⚠ Өшірулі: туннель үзілсе, трафик VPN-ді айналып, тікелей өтуі мүмкін.</string>
     <string name="settings_tls_fragment_title">DPI айналып өту (TLS фрагменттеу)</string>
-    <string name="settings_tls_fragment_subtitle">Серверге TLS қосылымының басын бөліктерге бөледі, сондықтан қарапайым DPI сервер атауын оқи алмайды. Оператор қосылымдарды бұғаттаса, көмектесуі мүмкін; қосылу баяулауы мүмкін. Әдепкі бойынша өшірулі.</string>
+    <string name="settings_tls_fragment_subtitle">Кәдімгі TLS қолданатын серверлерде TLS қосылымының басын бөліктерге бөледі, сондықтан қарапайым DPI сервер атауын оқи алмайды. REALITY серверлеріне әсер етпейді. Қосылу баяулауы мүмкін. Әдепкі бойынша өшірулі.</string>
     <string name="settings_split_title">Трафикті бөлу</string>
     <string name="settings_split_subtitle">VPN-сіз жұмыс істейтін қолданбаларды таңдаңыз</string>
     <string name="settings_split_manage_title">Қолданбаларды таңдау</string>
@@ -30,7 +30,7 @@
     <string name="settings_about_version">Нұсқа</string>
     <string name="settings_about_sources">Сервер көздері</string>
     <string name="settings_about_sources_value">MyAppVPN + өзіңіздікі</string>
-    <string name="settings_about_protocol">Хаттама</string>
+    <string name="settings_about_protocol">Хаттамалар</string>
 
     <!-- Split tunneling -->
     <string name="split_title">Трафикті бөлу</string>
@@ -76,6 +76,12 @@
     <string name="subs_delete_title">Жазылымды жою керек пе?</string>
     <string name="subs_delete_confirm">Жою</string>
     <string name="subs_cancel">Бас тарту</string>
+    <string name="subs_ua_toggle">Жеке User-Agent</string>
+    <string name="subs_ua_auto">Автоматты</string>
+    <string name="subs_ua_help">Бос қалдырсаңыз, қолданба өзі таңдайды. Провайдер тек белгілі қолданбаларды өткізсе, толтырыңыз.</string>
+    <string name="subs_ua_edit_title">Жазылым User-Agent-і</string>
+    <string name="subs_ua_save">Сақтау</string>
+    <string name="subs_cd_edit_ua">%1$s үшін User-Agent</string>
     <string name="subs_disable_last_title">Соңғы көзді өшіру керек пе?</string>
     <string name="subs_last_source_warning">Көздер болмаса, сервер тізімі бос қалады.</string>
     <string name="subs_disable_confirm">Өшіру</string>
@@ -83,15 +89,15 @@
     <!-- DNS -->
     <string name="dns_title">DNS серверлері</string>
     <string name="dns_cd_back">Артқа</string>
-    <string name="dns_summary_default">Әдепкі (Cloudflare, Google DoH)</string>
+    <string name="dns_summary_default">Әдепкі (Cloudflare, Google, Quad9 DoH)</string>
     <string name="dns_intro">Өз DNS серверлеріңіз. Сұраулар VPN туннелі арқылы өтеді. Қосылып тұрғанда өзгерістер бірден қолданылады.</string>
     <string name="dns_order_hint">Реті маңызды: серверлерге жоғарыдан төменге қарай сұрау жіберіледі. Барлығы ең көбі %1$d, бір уақытта ең көбі %2$d қосулы.</string>
     <string name="dns_added_disabled">Өшірулі күйде қосылды: бір уақытта ең көбі %1$d қосуға болады</string>
     <string name="dns_add_button">Сервер қосу</string>
     <string name="dns_presets_label">Қосу:</string>
     <string name="dns_preset_already_added">тізімде бар</string>
-    <string name="dns_list_empty">Тізім бос — әдепкі серверлер пайдаланылады (Cloudflare, Google DoH).</string>
-    <string name="dns_all_disabled">Барлық серверлер өшірулі — әдепкі серверлер пайдаланылады (Cloudflare, Google DoH).</string>
+    <string name="dns_list_empty">Тізім бос — әдепкі серверлер пайдаланылады (Cloudflare, Google, Quad9 DoH).</string>
+    <string name="dns_all_disabled">Барлық серверлер өшірулі — әдепкі серверлер пайдаланылады (Cloudflare, Google, Quad9 DoH).</string>
     <string name="dns_ipv6_title">IPv6 жауаптары (AAAA)</string>
     <string name="dns_ipv6_on">IPv4 және IPv6 мекенжайларын қайтару</string>
     <string name="dns_ipv6_off">Тек IPv4 (ұсынылады)</string>
@@ -101,7 +107,7 @@
     <string name="dns_delete_confirm">Жою</string>
     <string name="dns_cancel">Бас тарту</string>
     <string name="dns_reset_title">DNS-ті қалпына келтіру керек пе?</string>
-    <string name="dns_reset_message">Тізім тазаланып, әдепкі серверлер (Cloudflare, Google DoH) пайдаланылады. IPv6 жауаптары өшіріледі.</string>
+    <string name="dns_reset_message">Тізім тазаланып, әдепкі серверлер (Cloudflare, Google, Quad9 DoH) пайдаланылады. IPv6 жауаптары өшіріледі.</string>
     <string name="dns_reset_confirm">Қалпына келтіру</string>
     <string name="dns_cd_move_up">%1$s жоғары жылжыту</string>
     <string name="dns_cd_move_down">%1$s төмен жылжыту</string>
@@ -176,4 +182,11 @@
     <string name="settings_language_dialog_title">Қолданба тілі</string>
     <string name="settings_language_system">Жүйелік</string>
     <string name="settings_language_cancel">Бас тарту</string>
+    <!-- Developer report (self-test) -->
+    <string name="settings_section_diagnostics">Диагностика</string>
+    <string name="dev_report_button">Әзірлеушіге есеп</string>
+    <string name="dev_report_title">Әзірлеушіге есеп</string>
+    <string name="dev_report_subtitle">~30 с өзін-өзі тексеру: VPN арқылы интернет неге жоқ. Кілттер мен сервер мекенжайларынсыз</string>
+    <string name="dev_report_running">Тексерілуде… шамамен 30 секунд</string>
+    <string name="dev_report_home_button">Интернет жоқ па? Әзірлеушіге есеп</string>
 </resources>

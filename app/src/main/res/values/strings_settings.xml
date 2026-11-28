@@ -17,7 +17,7 @@
     <string name="settings_killswitch_subtitle">Блокировать трафик при обрыве туннеля — реальный IP не утечёт</string>
     <string name="settings_killswitch_off_warning">⚠ Выключено: при обрыве трафик может пойти напрямую в обход VPN.</string>
     <string name="settings_tls_fragment_title">Обход DPI (фрагментация TLS)</string>
-    <string name="settings_tls_fragment_subtitle">Дробит начало TLS-соединения с сервером, чтобы простой DPI не прочитал имя сервера. Может помочь, если оператор блокирует подключения; установка соединения может стать медленнее. По умолчанию выключено.</string>
+    <string name="settings_tls_fragment_subtitle">Дробит начало TLS-соединения у серверов с обычным TLS, чтобы простой DPI не прочитал имя сервера. На серверы REALITY не влияет. Может замедлить установку соединения. По умолчанию выключено.</string>
     <string name="settings_split_title">Раздельное туннелирование</string>
     <string name="settings_split_subtitle">Выбрать приложения, которые работают без VPN</string>
     <string name="settings_split_manage_title">Выбор приложений</string>
@@ -30,8 +30,8 @@
     <string name="settings_about_version">Версия</string>
     <string name="settings_about_sources">Источники серверов</string>
     <string name="settings_about_sources_value">MyAppVPN + свои</string>
-    <string name="settings_about_protocol">Протокол</string>
-    <string name="settings_about_protocol_value" translatable="false">VLESS + Xray</string>
+    <string name="settings_about_protocol">Протоколы</string>
+    <string name="settings_about_protocol_value" translatable="false">VLESS, Hysteria2, Trojan, Shadowsocks, Xray JSON (Xray core)</string>
 
     <!-- Split tunneling -->
     <string name="split_title">Раздельное туннелирование</string>
@@ -82,6 +82,14 @@
     <string name="subs_delete_title">Удалить подписку?</string>
     <string name="subs_delete_confirm">Удалить</string>
     <string name="subs_cancel">Отмена</string>
+    <string name="subs_ua_label" translatable="false">User-Agent</string>
+    <string name="subs_ua_current" translatable="false">UA: %1$s</string>
+    <string name="subs_ua_toggle">Свой User-Agent</string>
+    <string name="subs_ua_auto">Автоматически</string>
+    <string name="subs_ua_help">Оставьте пустым — приложение подберёт сам. Нужен, если провайдер пускает только определённые приложения.</string>
+    <string name="subs_ua_edit_title">User-Agent подписки</string>
+    <string name="subs_ua_save">Сохранить</string>
+    <string name="subs_cd_edit_ua">User-Agent для %1$s</string>
     <string name="subs_disable_last_title">Выключить последний источник?</string>
     <string name="subs_last_source_warning">Без источников список серверов опустеет.</string>
     <string name="subs_disable_confirm">Выключить</string>
@@ -89,7 +97,7 @@
     <!-- DNS -->
     <string name="dns_title">DNS-серверы</string>
     <string name="dns_cd_back">Назад</string>
-    <string name="dns_summary_default">По умолчанию (Cloudflare, Google DoH)</string>
+    <string name="dns_summary_default">По умолчанию (Cloudflare, Google, Quad9 DoH)</string>
     <string name="dns_intro">Свои DNS-серверы. Запросы идут через VPN-туннель. Изменения применяются сразу при активном подключении.</string>
     <string name="dns_order_hint">Порядок важен: серверы опрашиваются сверху вниз. Всего — до %1$d, включённых одновременно — не более %2$d.</string>
     <string name="dns_input_placeholder" translatable="false">1.1.1.1, tcp://9.9.9.9:53, https://…/dns-query</string>
@@ -97,8 +105,8 @@
     <string name="dns_add_button">Добавить сервер</string>
     <string name="dns_presets_label">Добавить:</string>
     <string name="dns_preset_already_added">уже добавлен</string>
-    <string name="dns_list_empty">Список пуст — используются серверы по умолчанию (Cloudflare, Google DoH).</string>
-    <string name="dns_all_disabled">Все серверы выключены — используются серверы по умолчанию (Cloudflare, Google DoH).</string>
+    <string name="dns_list_empty">Список пуст — используются серверы по умолчанию (Cloudflare, Google, Quad9 DoH).</string>
+    <string name="dns_all_disabled">Все серверы выключены — используются серверы по умолчанию (Cloudflare, Google, Quad9 DoH).</string>
     <string name="dns_ipv6_title">IPv6-ответы (AAAA)</string>
     <string name="dns_ipv6_on">Возвращать IPv4- и IPv6-адреса</string>
     <string name="dns_ipv6_off">Только IPv4 (рекомендуется)</string>
@@ -108,7 +116,7 @@
     <string name="dns_delete_confirm">Удалить</string>
     <string name="dns_cancel">Отмена</string>
     <string name="dns_reset_title">Сбросить DNS?</string>
-    <string name="dns_reset_message">Список будет очищен, будут использоваться серверы по умолчанию (Cloudflare, Google DoH). IPv6-ответы выключатся.</string>
+    <string name="dns_reset_message">Список будет очищен, будут использоваться серверы по умолчанию (Cloudflare, Google, Quad9 DoH). IPv6-ответы выключатся.</string>
     <string name="dns_reset_confirm">Сбросить</string>
     <string name="dns_cd_move_up">Поднять %1$s выше</string>
     <string name="dns_cd_move_down">Опустить %1$s ниже</string>
@@ -183,4 +191,11 @@
     <string name="settings_language_dialog_title">Язык приложения</string>
     <string name="settings_language_system">Как в системе</string>
     <string name="settings_language_cancel">Отмена</string>
+    <!-- Developer report (self-test) -->
+    <string name="settings_section_diagnostics">Диагностика</string>
+    <string name="dev_report_button">Отчёт для разработчика</string>
+    <string name="dev_report_title">Отчёт для разработчика</string>
+    <string name="dev_report_subtitle">Самопроверка за ~30 с: почему нет интернета через VPN. Без ключей и адресов серверов</string>
+    <string name="dev_report_running">Проверяем… около 30 секунд</string>
+    <string name="dev_report_home_button">Нет интернета? Отчёт для разработчика</string>
 </resources>

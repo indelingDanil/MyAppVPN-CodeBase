@@ -17,7 +17,7 @@
     <string name="settings_killswitch_subtitle">隧道断开时拦截流量，防止泄露真实 IP</string>
     <string name="settings_killswitch_off_warning">⚠ 已关闭：隧道断开时，流量可能绕过 VPN 直接发出。</string>
     <string name="settings_tls_fragment_title">绕过 DPI（TLS 分片）</string>
-    <string name="settings_tls_fragment_subtitle">将与服务器的 TLS 连接开头拆分发送，使简单的 DPI 无法读取服务器名称。若运营商封锁连接，此功能可能有帮助；连接速度可能变慢。默认关闭。</string>
+    <string name="settings_tls_fragment_subtitle">对使用普通 TLS 的服务器拆分 TLS 连接开头，使简单的 DPI 无法读取服务器名称。不影响 REALITY 服务器。可能使连接建立变慢。默认关闭。</string>
     <string name="settings_split_title">分应用代理</string>
     <string name="settings_split_subtitle">选择不经过 VPN 的应用</string>
     <string name="settings_split_manage_title">选择应用</string>
@@ -74,6 +74,12 @@
     <string name="subs_delete_title">删除订阅？</string>
     <string name="subs_delete_confirm">删除</string>
     <string name="subs_cancel">取消</string>
+    <string name="subs_ua_toggle">自定义 User-Agent</string>
+    <string name="subs_ua_auto">自动</string>
+    <string name="subs_ua_help">留空则由应用自动选择。如果服务商只允许特定客户端，请填写。</string>
+    <string name="subs_ua_edit_title">订阅的 User-Agent</string>
+    <string name="subs_ua_save">保存</string>
+    <string name="subs_cd_edit_ua">%1$s 的 User-Agent</string>
     <string name="subs_disable_last_title">停用最后一个来源？</string>
     <string name="subs_last_source_warning">没有来源时，服务器列表将为空。</string>
     <string name="subs_disable_confirm">停用</string>
@@ -81,15 +87,15 @@
     <!-- DNS -->
     <string name="dns_title">DNS 服务器</string>
     <string name="dns_cd_back">返回</string>
-    <string name="dns_summary_default">默认（Cloudflare、Google DoH）</string>
+    <string name="dns_summary_default">默认（Cloudflare、Google、Quad9 DoH）</string>
     <string name="dns_intro">自定义 DNS 服务器。查询通过 VPN 隧道发送。连接期间更改立即生效。</string>
     <string name="dns_order_hint">顺序很重要：按从上到下的顺序查询服务器。总共最多 %1$d 个，同时最多启用 %2$d 个。</string>
     <string name="dns_added_disabled">已添加但未启用：同时最多只能启用 %1$d 个</string>
     <string name="dns_add_button">添加服务器</string>
     <string name="dns_presets_label">添加：</string>
     <string name="dns_preset_already_added">已添加</string>
-    <string name="dns_list_empty">列表为空，将使用默认服务器（Cloudflare、Google DoH）。</string>
-    <string name="dns_all_disabled">所有服务器均已停用，将使用默认服务器（Cloudflare、Google DoH）。</string>
+    <string name="dns_list_empty">列表为空，将使用默认服务器（Cloudflare、Google、Quad9 DoH）。</string>
+    <string name="dns_all_disabled">所有服务器均已停用，将使用默认服务器（Cloudflare、Google、Quad9 DoH）。</string>
     <string name="dns_ipv6_title">IPv6 应答（AAAA）</string>
     <string name="dns_ipv6_on">返回 IPv4 和 IPv6 地址</string>
     <string name="dns_ipv6_off">仅 IPv4（推荐）</string>
@@ -99,7 +105,7 @@
     <string name="dns_delete_confirm">删除</string>
     <string name="dns_cancel">取消</string>
     <string name="dns_reset_title">重置 DNS？</string>
-    <string name="dns_reset_message">列表将被清空，并使用默认服务器（Cloudflare、Google DoH）。IPv6 应答将被关闭。</string>
+    <string name="dns_reset_message">列表将被清空，并使用默认服务器（Cloudflare、Google、Quad9 DoH）。IPv6 应答将被关闭。</string>
     <string name="dns_reset_confirm">重置</string>
     <string name="dns_cd_move_up">上移 %1$s</string>
     <string name="dns_cd_move_down">下移 %1$s</string>
@@ -174,4 +180,11 @@
     <string name="settings_language_dialog_title">应用语言</string>
     <string name="settings_language_system">跟随系统</string>
     <string name="settings_language_cancel">取消</string>
+    <!-- Developer report (self-test) -->
+    <string name="settings_section_diagnostics">诊断</string>
+    <string name="dev_report_button">给开发者的报告</string>
+    <string name="dev_report_title">给开发者的报告</string>
+    <string name="dev_report_subtitle">约 30 秒自检：为什么通过 VPN 无法上网。不含密钥和服务器地址</string>
+    <string name="dev_report_running">正在检查…约 30 秒</string>
+    <string name="dev_report_home_button">无法上网？生成给开发者的报告</string>
 </resources>

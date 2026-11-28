@@ -16,4 +16,22 @@ data class SubscriptionSource(
     val urls: List<String>,   // built-in: full mirror chain; custom: single URL
     val enabled: Boolean,
     val isBuiltin: Boolean,
+    /** Custom only: User-Agent set by the user; null = automatic (fallback chain). */
+    val userAgent: String? = null,
+    /** Custom only: non-default UA that answered with servers last time; tried first next time. */
+    val workingUserAgent: String? = null,
 )
+
+/**
+ * What one refresh fetches for an enabled source. Built-ins race their mirror chain with the
+ * default UA; custom sources go through the per-subscription User-Agent fallback.
+ */
+sealed interface FetchTarget {
+    data class Builtin(val chain: List<String>) : FetchTarget
+    data class Custom(
+        val id: String,
+        val url: String,
+        val userAgent: String?,
+        val workingUserAgent: String?,
+    ) : FetchTarget
+}

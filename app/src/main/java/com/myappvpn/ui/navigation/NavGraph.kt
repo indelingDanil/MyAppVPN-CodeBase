@@ -25,6 +25,9 @@ fun AppNavGraph(navController: NavHostController) {
                 },
                 onNavigateToOffers = {
                     navController.navigate(Screen.Offers.route) { launchSingleTop = true }
+                },
+                onNavigateToSubscriptions = {
+                    navController.navigate(Screen.Subscriptions.route) { launchSingleTop = true }
                 }
             )
         }

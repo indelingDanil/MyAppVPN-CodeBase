@@ -5,6 +5,7 @@ import android.content.Context
 import com.myappvpn.util.AppLocale
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.*
+import com.myappvpn.worker.GeoUpdateWorker
 import com.myappvpn.worker.RefreshServersWorker
 import dagger.hilt.android.HiltAndroidApp
 import java.util.concurrent.TimeUnit
@@ -31,6 +32,8 @@ class MyApp : Application(), Configuration.Provider {
         super.onCreate()
         AppLocale.migrateToSystem(this)
         scheduleServerRefresh()
+        // Weekly geoip/geosite refresh (unmetered network or charging).
+        GeoUpdateWorker.schedulePeriodic(this)
     }
 
     /**
