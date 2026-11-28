@@ -30,11 +30,13 @@ object GeoDataSource {
      * Tags the validation config references: `xray run -test` fails unless every one of them
      * can be loaded from the staged files. Must cover EVERY tag our routing references — a set
      * lacking one would make Xray refuse to start, so it is rejected and the current set kept.
-     * Includes the "RU sites → direct" rule tags (T12b). Keep in sync with XrayConfigBuilder.
+     * Exactly the tags XrayConfigBuilder emits (geoip:private everywhere, the "RU sites → direct"
+     * rules of T12b) — enforced by GeoTagsSyncTest, so the lists can't drift. (geosite:private /
+     * category-ads-all were listed before but nothing references them: an update lacking them
+     * would have been rejected for no reason.)
      */
     val REQUIRED_GEOIP_TAGS = listOf("private", "ru")
     val REQUIRED_GEOSITE_TAGS = listOf(
-        "private", "category-ads-all",
         "category-ru", "category-media-ru", "category-gov-ru", "category-ecommerce-ru",
         "category-retail-ru", "category-entertainment-ru",
         "rutracker", "yandex", "vk", "mailru-group", "avito",
