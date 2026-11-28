@@ -68,7 +68,11 @@ fun SettingsScreen(
         if (ruBypassEnabled == true) viewModel.refreshRuApps()
     }
     if (showRuAppsDialog) {
-        RuAppsDialog(apps = ruApps, onDismiss = { showRuAppsDialog = false })
+        RuAppsDialog(
+            apps = ruApps,
+            onToggle = { pkg, bypass -> viewModel.setRuAppBypass(pkg, bypass) },
+            onDismiss = { showRuAppsDialog = false }
+        )
     }
     val killSwitchEnabled by viewModel.killSwitchEnabled.collectAsStateWithLifecycle()
     val tlsFragmentEnabled by viewModel.tlsFragmentEnabled.collectAsStateWithLifecycle()

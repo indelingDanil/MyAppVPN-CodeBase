@@ -1247,6 +1247,7 @@ class MyVpnService : VpnService() {
     private suspend fun buildTun(): ParcelFileDescriptor? {
         // User's split settings + "Российские приложения без VPN" (stored settings untouched).
         val ruBypass = preferences.ruBypassEnabled.first()
+        val (ruUserExcluded, ruUserIncluded) = preferences.ruBypassUserChoice.first()
         val effectiveSplit = SplitTunnelPolicy.resolve(
             splitEnabled = preferences.splitTunnelEnabled.first(),
             mode = preferences.splitTunnelMode.first(),
@@ -1254,7 +1255,9 @@ class MyVpnService : VpnService() {
             ruBypassEnabled = ruBypass,
             installedRuApps = if (ruBypass) {
                 withContext(Dispatchers.IO) { RussianApps.findInstalled(packageManager, packageName) }
-            } else emptySet()
+            } else emptySet(),
+            ruUserExcluded = ruUserExcluded,
+            ruUserIncluded = ruUserIncluded,
         )
         val splitEnabled = effectiveSplit.enabled
         val splitMode = effectiveSplit.mode
@@ -1334,6 +1337,20 @@ class MyVpnService : VpnService() {
                     }
                 }
                 Log.i(TAG, "Split tunnel: excluded $excludedCount apps")
+            }
+            // INCLUDE list with no installed app → full-VPN fallback: still keep the RU-bypassed
+            // apps out of the tunnel.
+            if (splitEnabled && splitMode == AppPreferences.SPLIT_MODE_INCLUDE) {
+                effectiveSplit.fallbackExcluded.forEach { pkg ->
+                    if (pkg == packageName) return@forEach
+                    try {
+                        builder.addDisallowedApplication(pkg)
+                        excludedCount++
+                    } catch (e: PackageManager.NameNotFoundException) {
+                        Log.w(TAG, "Split tunnel (fallback): package not found — $pkg")
+                    }
+                }
+                if (excludedCount > 0) Log.i(TAG, "Split tunnel (fallback): $excludedCount Russian apps excluded")
             }
         }
 
@@ -1654,7 +1671,8 @@ class MyVpnService : VpnService() {
                 preferences.splitTunnelMode,
                 preferences.excludedApps,
                 preferences.ruBypassEnabled,
-            ) { enabled, mode, apps, ruBypass -> listOf(enabled, mode, apps, ruBypass) }
+                preferences.ruBypassUserChoice,
+            ) { enabled, mode, apps, ruBypass, ruChoice -> listOf(enabled, mode, apps, ruBypass, ruChoice) }
                 // Each pref flow re-emits on ANY DataStore write — ignore unrelated keys.
                 .distinctUntilChanged()
                 .drop(1) // skip the initial emission (already applied at connect)

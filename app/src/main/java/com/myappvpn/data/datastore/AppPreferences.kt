@@ -31,6 +31,10 @@ class AppPreferences @Inject constructor(
         const val SPLIT_MODE_INCLUDE = "INCLUDE"
         // "Российские приложения без VPN": RU apps (util.RussianApps) bypass the tunnel.
         val KEY_RU_BYPASS = booleanPreferencesKey("ru_bypass_enabled")
+        // Per-app choice inside the RU-apps bypass: unchecked apps stay in the VPN; browsers
+        // (unchecked by default) the user ticked go direct. See util.RussianApps.isBypassed.
+        val KEY_RU_BYPASS_USER_EXCLUDED = stringSetPreferencesKey("ru_bypass_user_excluded")
+        val KEY_RU_BYPASS_USER_INCLUDED = stringSetPreferencesKey("ru_bypass_user_included")
         // LEGACY — superseded by KEY_DNS_SERVERS (Stage 3b); never read for the tunnel.
         val KEY_DNS_PRIMARY = stringPreferencesKey("dns_primary")
         val KEY_DNS_SECONDARY = stringPreferencesKey("dns_secondary")
@@ -225,6 +229,21 @@ class AppPreferences @Inject constructor(
 
     suspend fun setRuBypassEnabled(value: Boolean) {
         dataStore.edit { it[KEY_RU_BYPASS] = value }
+    }
+
+    /** User's per-app choice for the RU bypass: (unchecked = stay in VPN, ticked browsers). */
+    val ruBypassUserChoice: Flow<Pair<Set<String>, Set<String>>> = dataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { (it[KEY_RU_BYPASS_USER_EXCLUDED] ?: emptySet()) to (it[KEY_RU_BYPASS_USER_INCLUDED] ?: emptySet()) }
+
+    /** Ticks ([bypass] = true, goes without VPN) or unticks one detected Russian app. */
+    suspend fun setRuBypassApp(packageName: String, bypass: Boolean) {
+        dataStore.edit {
+            val excluded = it[KEY_RU_BYPASS_USER_EXCLUDED] ?: emptySet()
+            val included = it[KEY_RU_BYPASS_USER_INCLUDED] ?: emptySet()
+            it[KEY_RU_BYPASS_USER_EXCLUDED] = if (bypass) excluded - packageName else excluded + packageName
+            it[KEY_RU_BYPASS_USER_INCLUDED] = if (bypass) included + packageName else included - packageName
+        }
     }
 
     suspend fun setDnsPrimary(dns: String) {

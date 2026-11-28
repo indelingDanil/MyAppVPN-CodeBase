@@ -3,7 +3,7 @@
     <!-- "Российские приложения без VPN" (Settings → Приложения и сеть) -->
     <string name="ru_bypass_title">Российские приложения без VPN</string>
     <string name="ru_bypass_subtitle">Банки, Госуслуги, Яндекс, маркетплейсы и российские сайты — без VPN</string>
-    <string name="ru_bypass_include_hint">В режиме «Только выбранные через VPN» они просто убираются из списка</string>
+    <string name="ru_bypass_include_hint">В режиме «Только выбранные через VPN» российские приложения убираются из вашего списка. Если в нём только российские приложения, список не меняется</string>
     <string name="ru_bypass_found_title">Найденные приложения</string>
     <plurals name="ru_bypass_found_count">
         <item quantity="one">Найдено %d приложение</item>
@@ -13,5 +13,7 @@
     </plurals>
     <string name="ru_bypass_none_found">Российских приложений не найдено</string>
     <string name="ru_bypass_dialog_title">Работают без VPN</string>
+    <string name="ru_bypass_dialog_hint">Снимите отметку, чтобы приложение шло через VPN</string>
+    <string name="ru_bypass_browser_note">Браузер: российские сайты в нём и так идут напрямую; отметьте, чтобы весь браузер шёл без VPN</string>
     <string name="ru_bypass_dialog_close">Закрыть</string>
 </resources>

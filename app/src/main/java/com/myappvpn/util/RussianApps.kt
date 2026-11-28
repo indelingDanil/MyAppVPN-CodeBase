@@ -141,6 +141,30 @@ object RussianApps {
     fun matches(packageName: String): Boolean =
         packageName in PACKAGES || PREFIXES.any { packageName.startsWith(it) }
 
+    /**
+     * Browsers among the Russian apps: UNCHECKED by default (they stay in the VPN — Russian sites
+     * in them go direct anyway via the Xray RU-sites rule); the user may tick them. Yandex Browser
+     * builds (lite / beta / alpha …) are matched as `com.yandex.browser.*`.
+     */
+    val BROWSERS: Set<String> = setOf(
+        "com.yandex.browser",       // Яндекс Браузер (+ .lite, .beta, .alpha by prefix)
+        "ru.yandex.searchplugin",   // Яндекс с Алисой — includes the browser
+    )
+
+    fun isBrowser(packageName: String): Boolean =
+        packageName in BROWSERS || packageName.startsWith("com.yandex.browser.")
+
+    /**
+     * Whether a detected Russian app goes without VPN given the user's choice: [userExcluded] =
+     * unticked (stays in the VPN), [userIncluded] = ticked (needed only for browsers, which are
+     * unticked by default). Unticked wins if a package is in both.
+     */
+    fun isBypassed(packageName: String, userExcluded: Set<String>, userIncluded: Set<String>): Boolean = when {
+        packageName in userExcluded -> false
+        packageName in userIncluded -> true
+        else -> !isBrowser(packageName)
+    }
+
     /** Pure filter, unit-tested. Never returns [ownPackage]. */
     fun filterRussian(installed: Iterable<String>, ownPackage: String): Set<String> =
         installed.filterTo(LinkedHashSet()) { it != ownPackage && matches(it) }

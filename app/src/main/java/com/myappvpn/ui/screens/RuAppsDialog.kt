@@ -22,12 +22,18 @@ import androidx.core.graphics.drawable.toBitmap
 import com.myappvpn.R
 import com.myappvpn.ui.theme.*
 import com.myappvpn.ui.viewmodel.AppInfo
+import com.myappvpn.util.RussianApps
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Read-only list of installed apps the "Российские приложения без VPN" toggle routes outside. */
+/**
+ * Installed apps the "Российские приложения без VPN" toggle can route outside. Each has a
+ * checkbox: ticked ([AppInfo.isExcluded]) = without VPN, unticked = stays in the VPN; [onToggle]
+ * persists the choice. Browsers start unticked (Russian sites in them go direct via the Xray
+ * RU-sites rule anyway).
+ */
 @Composable
-fun RuAppsDialog(apps: List<AppInfo>?, onDismiss: () -> Unit) {
+fun RuAppsDialog(apps: List<AppInfo>?, onToggle: (String, Boolean) -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = AetherSurface,
@@ -42,11 +48,21 @@ fun RuAppsDialog(apps: List<AppInfo>?, onDismiss: () -> Unit) {
                     color = AetherTextSecondary,
                     fontSize = 13.sp
                 )
-                else -> LazyColumn(
-                    modifier = Modifier.heightIn(max = 420.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(apps, key = { it.packageName }) { app -> RuAppRow(app) }
+                else -> Column {
+                    Text(
+                        stringResource(R.string.ru_bypass_dialog_hint),
+                        color = AetherTextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(apps, key = { it.packageName }) { app ->
+                            RuAppRow(app, onCheckedChange = { onToggle(app.packageName, it) })
+                        }
+                    }
                 }
             }
         },
@@ -59,7 +75,7 @@ fun RuAppsDialog(apps: List<AppInfo>?, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun RuAppRow(app: AppInfo) {
+private fun RuAppRow(app: AppInfo, onCheckedChange: (Boolean) -> Unit) {
     val context = LocalContext.current
     val icon by produceState<ImageBitmap?>(initialValue = null, app.packageName) {
         value = withContext(Dispatchers.IO) {
@@ -91,6 +107,18 @@ private fun RuAppRow(app: AppInfo) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (RussianApps.isBrowser(app.packageName)) {
+                Text(
+                    stringResource(R.string.ru_bypass_browser_note),
+                    color = AetherTextSecondary,
+                    fontSize = 11.sp
+                )
+            }
         }
+        Checkbox(
+            checked = app.isExcluded,
+            onCheckedChange = onCheckedChange,
+            colors = CheckboxDefaults.colors(checkedColor = AetherCyan)
+        )
     }
 }
