@@ -60,12 +60,21 @@ class UserAgentFallback(
     private val attemptTimeoutMs: Long = 12_000,
     private val totalTimeoutMs: Long = 30_000,
 ) {
+    /** Result of a whole chain: [Success] or [Failed] (with what is known about why). */
+    sealed interface Outcome
+
     /** A usable body and the UA that produced it. */
-    data class Success(val text: String, val userAgent: String)
+    data class Success(val text: String, val userAgent: String) : Outcome
+
+    /**
+     * No UA produced servers. [bodies] = 2xx answers that had no usable server (for the
+     * "why is it empty" diagnosis); [lastHttpCode] = the last non-2xx status; both empty = unreachable.
+     */
+    data class Failed(val bodies: List<String>, val lastHttpCode: Int?) : Outcome
 
     private sealed interface Attempt {
         class Body(val text: String) : Attempt
-        data object Refused : Attempt          // HTTP non-2xx: the server is up, try another UA
+        class Refused(val code: Int) : Attempt  // HTTP non-2xx: the server is up, try another UA
         data object Unreachable : Attempt      // network-level failure: stop
     }
 
@@ -76,13 +85,18 @@ class UserAgentFallback(
     }
 
     suspend fun fetch(url: String, customUa: String?, rememberedUa: String?): Success? =
-        withTimeoutOrNull(totalTimeoutMs) {
+        fetchOutcome(url, customUa, rememberedUa) as? Success
+
+    suspend fun fetchOutcome(url: String, customUa: String?, rememberedUa: String?): Outcome {
+        val bodies = ArrayList<String>(2)
+        var lastCode: Int? = null
+        val ok = withTimeoutOrNull(totalTimeoutMs) {
             for (ua in candidates(customUa, rememberedUa)) {
                 val attempt = withTimeoutOrNull(attemptTimeoutMs) {
                     try {
                         Attempt.Body(fetch(url, ua))
                     } catch (e: SubscriptionFetcher.HttpStatusException) {
-                        Attempt.Refused
+                        Attempt.Refused(e.code)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -91,12 +105,16 @@ class UserAgentFallback(
                 } ?: return@withTimeoutOrNull null                 // attempt timed out
                 when (attempt) {
                     Attempt.Unreachable -> return@withTimeoutOrNull null
-                    Attempt.Refused -> continue
+                    is Attempt.Refused -> { lastCode = attempt.code; continue }
                     is Attempt.Body -> if (hasServers(attempt.text)) {
                         return@withTimeoutOrNull Success(attempt.text, ua)
+                    } else {
+                        bodies += attempt.text
                     }
                 }
             }
             null
         }
+        return ok ?: Failed(bodies, lastCode)
+    }
 }

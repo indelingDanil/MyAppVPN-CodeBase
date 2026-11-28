@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="subs_status_servers">Серверлер: %1$d</string>
+    <string name="subs_status_empty">Сервер жоқ: %1$s</string>
+    <string name="subs_added_empty">«%1$s»: 0 сервер — %2$s</string>
+    <string name="subs_empty_unreachable">жазылым сервері жауап бермейді</string>
+    <string name="subs_empty_http">жазылым сервері HTTP %1$d қатесімен жауап берді</string>
+    <string name="subs_empty_body">бос жауап</string>
+    <string name="subs_empty_html">серверлер тізімінің орнына веб-бет (HTML) келді — сілтемені тексеріңіз</string>
+    <string name="subs_empty_format">пішім қолдау көрсетілмейді (vless/trojan/ss/hysteria2 сілтемелері немесе Xray JSON керек)</string>
+    <string name="subs_empty_protocols">хаттамалар қолдау көрсетілмейді: %1$s</string>
+    <string name="subs_empty_plaintext">барлық серверлер шифрлаусыз (Xray тыйым салады)</string>
+    <string name="subs_empty_ss_plugin">ss плагиндеріне қолдау жоқ</string>
+    <string name="subs_empty_mixed">жарамды сервер жоқ (%1$s)</string>
+    <string name="subs_reject_plaintext">шифрлаусыз: %1$d</string>
+    <string name="subs_reject_ss_plugin">ss плагині: %1$d</string>
+    <string name="subs_reject_protocol">басқа хаттама: %1$d</string>
+    <string name="subs_reject_invalid">қате сілтеме: %1$d</string>
+</resources>

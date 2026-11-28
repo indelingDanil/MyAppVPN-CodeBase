@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="subs_status_servers">服务器：%1$d</string>
+    <string name="subs_status_empty">没有服务器：%1$s</string>
+    <string name="subs_added_empty">“%1$s”：0 个服务器 — %2$s</string>
+    <string name="subs_empty_unreachable">订阅服务器无响应</string>
+    <string name="subs_empty_http">订阅服务器返回 HTTP 错误 %1$d</string>
+    <string name="subs_empty_body">响应为空</string>
+    <string name="subs_empty_html">返回的是网页（HTML）而不是服务器列表 — 请检查链接</string>
+    <string name="subs_empty_format">不支持的格式（需要 vless/trojan/ss/hysteria2 链接或 Xray JSON）</string>
+    <string name="subs_empty_protocols">不支持的协议：%1$s</string>
+    <string name="subs_empty_plaintext">所有服务器均未加密（Xray 禁止）</string>
+    <string name="subs_empty_ss_plugin">不支持 ss 插件</string>
+    <string name="subs_empty_mixed">没有可用的服务器（%1$s）</string>
+    <string name="subs_reject_plaintext">未加密：%1$d</string>
+    <string name="subs_reject_ss_plugin">ss 插件：%1$d</string>
+    <string name="subs_reject_protocol">其他协议：%1$d</string>
+    <string name="subs_reject_invalid">无效链接：%1$d</string>
+</resources>

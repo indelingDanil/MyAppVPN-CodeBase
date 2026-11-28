@@ -2,7 +2,10 @@ package com.myappvpn.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.myappvpn.data.model.EmptySubscriptionReason
 import com.myappvpn.data.model.SubscriptionSource
+import com.myappvpn.data.model.SubscriptionStatus
+import com.myappvpn.data.repository.ConfigRepository
 import com.myappvpn.data.repository.SubscriptionRepository
 import com.myappvpn.domain.usecase.FetchServersUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -24,13 +27,19 @@ sealed interface SubscriptionsEvent {
     data object Added : SubscriptionsEvent
     /** Re-fetching servers after a change failed (network / all sources unreachable). */
     data object RefreshFailed : SubscriptionsEvent
+    /** A just-added subscription gave no servers: tell the user why right away. */
+    data class AddedButEmpty(val name: String, val reason: EmptySubscriptionReason) : SubscriptionsEvent
 }
 
 @HiltViewModel
 class SubscriptionsViewModel @Inject constructor(
     private val subscriptionRepository: SubscriptionRepository,
     private val fetchServersUseCase: FetchServersUseCase,
+    private val configRepository: ConfigRepository,
 ) : ViewModel() {
+
+    /** Last refresh result per custom subscription id (servers / why none). */
+    val status: StateFlow<Map<String, SubscriptionStatus>> = configRepository.subscriptionStatus
 
     /** null = not loaded yet (distinguishes "loading" from "empty list"). */
     val sources: StateFlow<List<SubscriptionSource>?> = subscriptionRepository.sources
@@ -61,6 +70,11 @@ class SubscriptionsViewModel @Inject constructor(
             if (error == null) {
                 _events.send(SubscriptionsEvent.Added)
                 refreshPool()
+                val id = url.trim()
+                configRepository.subscriptionStatus.value[id]?.empty?.let { why ->
+                    val name = sources.value?.firstOrNull { it.id == id }?.name ?: id
+                    _events.send(SubscriptionsEvent.AddedButEmpty(name, why))
+                }
             }
         }
     }

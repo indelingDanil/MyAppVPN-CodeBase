@@ -4,6 +4,8 @@ import com.myappvpn.data.datastore.AppPreferences
 import com.myappvpn.data.db.ServerDao
 import com.myappvpn.data.model.FetchTarget
 import com.myappvpn.data.model.ServerProfile
+import com.myappvpn.data.model.SubscriptionStatus
+import com.myappvpn.data.parser.SubscriptionDiagnosis
 import com.myappvpn.data.parser.VlessUriParser
 import com.myappvpn.data.remote.SubscriptionFetcher
 import com.myappvpn.data.remote.SubscriptionUrls
@@ -19,6 +21,9 @@ import kotlinx.coroutines.awaitAll
 import java.net.URI
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
@@ -71,6 +76,13 @@ class ConfigRepository @Inject constructor(
     /** Serializes refreshes (worker / pull-to-refresh / in-tunnel refresh) — one at a time. */
     private val refreshMutex = Mutex()
 
+    /**
+     * Last refresh result per user-added subscription (id → servers / why none), in memory. Only
+     * sources fetched in the last refresh are kept (disabled / deleted ones drop out).
+     */
+    private val _subscriptionStatus = MutableStateFlow<Map<String, SubscriptionStatus>>(emptyMap())
+    val subscriptionStatus: StateFlow<Map<String, SubscriptionStatus>> = _subscriptionStatus.asStateFlow()
+
     val servers: Flow<List<ServerProfile>> = serverDao.getAllServers()
 
     /** The pinned (manual-mode) server. Single source of truth for the pin: Room `isSelected`. */
@@ -86,16 +98,20 @@ class ConfigRepository @Inject constructor(
         // toggles everything off). Just report 0; the current servers stay usable.
         if (targets.isEmpty()) return@runCatching 0
 
+        val emptyStatus = java.util.concurrent.ConcurrentHashMap<String, SubscriptionStatus>()
         val fetched: List<String?> = coroutineScope {
             targets.map { target ->
                 async {
                     when (target) {
                         is FetchTarget.Builtin -> fetchFirstWorking(target.chain)
-                        is FetchTarget.Custom -> fetchCustom(target)
+                        is FetchTarget.Custom -> fetchCustom(target) { emptyStatus[target.id] = it }
                     }
                 }
             }.map { it.await() }
         }
+        // Per custom subscription: servers it gave (counted below) or why none.
+        val customIds = targets.mapNotNull { (it as? FetchTarget.Custom)?.id }
+        _subscriptionStatus.value = customIds.mapNotNull { id -> emptyStatus[id]?.let { id to it } }.toMap()
         // Silent fallback: MyAppVPN enabled but none of its mirrors answered (whitelist-only
         // mobile networks block jsDelivr/githack/GitHub) → take the zieng2 list instead, whose RU
         // mirrors usually stay reachable. Never used while the MyAppVPN list itself works.
@@ -109,11 +125,19 @@ class ConfigRepository @Inject constructor(
 
         // CPU-heavy parse + profile building off the caller's (often Main) thread.
         val deduplicated = withContext(Dispatchers.Default) {
-            val newProfiles = texts.filterNotNull()
-                .flatMap { text ->
-                    VlessUriParser.parseSubscription(text)
+            val perText = texts.map { text ->
+                text?.let {
+                    VlessUriParser.parseSubscription(it)
                         .map { (config, uri) -> VlessUriParser.toServerProfile(config, uri) }
                 }
+            }
+            val counts = targets.indices.mapNotNull { i ->
+                val id = (targets[i] as? FetchTarget.Custom)?.id ?: return@mapNotNull null
+                val n = perText[i]?.size ?: return@mapNotNull null
+                id to SubscriptionStatus(servers = n)
+            }
+            if (counts.isNotEmpty()) _subscriptionStatus.value = _subscriptionStatus.value + counts
+            val newProfiles = perText.filterNotNull().flatten()
                 .filter { it.country !in BLOCKED_COUNTRIES }
             // De-duplicate by ID (same server may appear in multiple sources/mirrors)
             newProfiles.distinctBy { it.id }
@@ -181,8 +205,16 @@ class ConfigRepository @Inject constructor(
         hasServers = ::hasSupportedServers,
     )
 
-    private suspend fun fetchCustom(target: FetchTarget.Custom): String? {
-        val result = uaFallback.fetch(target.url, target.userAgent, target.workingUserAgent) ?: return null
+    /** [onEmpty] gets the explanation when the subscription yields no servers. */
+    private suspend fun fetchCustom(target: FetchTarget.Custom, onEmpty: (SubscriptionStatus) -> Unit): String? {
+        val result = when (val o = uaFallback.fetchOutcome(target.url, target.userAgent, target.workingUserAgent)) {
+            is UserAgentFallback.Success -> o
+            is UserAgentFallback.Failed -> {
+                val why = withContext(Dispatchers.Default) { SubscriptionDiagnosis.forFailure(o.bodies, o.lastHttpCode) }
+                onEmpty(SubscriptionStatus(servers = 0, empty = why))
+                return null
+            }
+        }
         if (UserAgents.sanitize(target.userAgent) == null) {
             val remember = result.userAgent.takeUnless { UserAgents.isDefault(it) }
             if (remember != target.workingUserAgent) {

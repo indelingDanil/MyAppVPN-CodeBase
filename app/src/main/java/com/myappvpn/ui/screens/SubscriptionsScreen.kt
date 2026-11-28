@@ -35,6 +35,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.myappvpn.R
 import com.myappvpn.data.model.SubscriptionSource
+import com.myappvpn.data.model.SubscriptionStatus
 import com.myappvpn.data.remote.UserAgents
 import com.myappvpn.ui.theme.*
 import com.myappvpn.ui.viewmodel.SubscriptionsEvent
@@ -50,6 +51,7 @@ fun SubscriptionsScreen(
     val sources = sourcesOrNull.orEmpty()
     val addError by viewModel.addError.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+    val status by viewModel.status.collectAsStateWithLifecycle()
     var newUrl by rememberSaveable { mutableStateOf("") }
     var newUa by rememberSaveable { mutableStateOf("") }
     var showUaField by rememberSaveable { mutableStateOf(false) }
@@ -72,6 +74,11 @@ fun SubscriptionsScreen(
                 }
                 SubscriptionsEvent.RefreshFailed -> snackbarHostState.showSnackbar(
                     context.getString(R.string.subs_refresh_failed)
+                )
+                is SubscriptionsEvent.AddedButEmpty -> snackbarHostState.showSnackbar(
+                    context.getString(R.string.subs_added_empty, event.name, emptySubscriptionText(context, event.reason)),
+                    withDismissAction = true,
+                    duration = SnackbarDuration.Long,
                 )
             }
         }
@@ -238,6 +245,7 @@ fun SubscriptionsScreen(
             items(items = sources, key = { it.id }) { source ->
                 SubscriptionRow(
                     source = source,
+                    status = if (source.enabled && !source.isBuiltin) status[source.id] else null,
                     onToggle = {
                         if (source.enabled && enabledCount == 1) {
                             pendingDisableId = source.id   // last enabled source → confirm first
@@ -382,6 +390,7 @@ private fun hostOf(source: SubscriptionSource): String {
 @Composable
 private fun SubscriptionRow(
     source: SubscriptionSource,
+    status: SubscriptionStatus?,
     onToggle: () -> Unit,
     onDelete: () -> Unit,
     onEditUa: () -> Unit
@@ -425,6 +434,18 @@ private fun SubscriptionRow(
                     color = AetherTextTertiary,
                     fontSize = 11.sp,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            status?.let { st ->
+                val ctx = LocalContext.current
+                val why = st.empty
+                Text(
+                    text = if (why != null) stringResource(R.string.subs_status_empty, emptySubscriptionText(ctx, why))
+                    else stringResource(R.string.subs_status_servers, st.servers),
+                    color = if (why != null) AetherDisconnected else AetherTextTertiary,
+                    fontSize = 11.sp,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="subs_status_servers">Servers: %1$d</string>
+    <string name="subs_status_empty">No servers: %1$s</string>
+    <string name="subs_added_empty">“%1$s”: 0 servers — %2$s</string>
+    <string name="subs_empty_unreachable">the subscription server doesn\'t respond</string>
+    <string name="subs_empty_http">the subscription server answered with HTTP error %1$d</string>
+    <string name="subs_empty_body">empty response</string>
+    <string name="subs_empty_html">got a web page (HTML) instead of a server list — check the link</string>
+    <string name="subs_empty_format">unsupported format (vless/trojan/ss/hysteria2 links or Xray JSON are needed)</string>
+    <string name="subs_empty_protocols">unsupported protocols: %1$s</string>
+    <string name="subs_empty_plaintext">all servers are unencrypted (Xray forbids them)</string>
+    <string name="subs_empty_ss_plugin">ss plugins are not supported</string>
+    <string name="subs_empty_mixed">no server is usable (%1$s)</string>
+    <string name="subs_reject_plaintext">unencrypted: %1$d</string>
+    <string name="subs_reject_ss_plugin">ss plugin: %1$d</string>
+    <string name="subs_reject_protocol">other protocol: %1$d</string>
+    <string name="subs_reject_invalid">invalid link: %1$d</string>
+</resources>
