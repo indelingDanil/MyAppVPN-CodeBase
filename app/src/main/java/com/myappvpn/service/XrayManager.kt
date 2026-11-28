@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class XrayManager(private val context: Context) {
@@ -22,6 +23,9 @@ class XrayManager(private val context: Context) {
         private const val API_SOCKET_FILE = "xray_api.sock"
         private const val STARTUP_WAIT_MS = 800L
         private const val STALE_TEST_CONFIG_MS = 60_000L
+        // Geo-file recovery after a geodata start error: at most once per process (it may rewrite
+        // ~30 MB and is pointless if the cause is not the files).
+        private val geoRecoveryUsed = AtomicBoolean(false)
         // XRay log keywords that indicate VLESS outbound failures
         private val ERROR_KEYWORDS = listOf("failed", "timeout", "rejected", "connection refused")
     }
@@ -63,7 +67,8 @@ class XrayManager(private val context: Context) {
         stop() // ensure clean state
         deleteApiSocket()
         lastStartError = null
-        var geoDataError = false
+        // Written by the log reader thread, read here after the startup wait.
+        val geoDataError = AtomicBoolean(false)
 
         try {
             val xrayBin = BinaryInstaller.getXrayBinaryPath(context)
@@ -83,7 +88,7 @@ class XrayManager(private val context: Context) {
             // exit server address/port and would leak connection details via adb/bugreport.
             _recentErrorCount.set(0)
             DiagLogs.xray.add("--- xray started ---")
-            proc.inputStream.bufferedReader().let { reader ->
+            val readerThread = proc.inputStream.bufferedReader().let { reader ->
                 Thread {
                     try {
                         reader.forEachLine { line ->
@@ -93,7 +98,7 @@ class XrayManager(private val context: Context) {
                             if (lower.contains("failed to load config") || lower.contains("failed to build")) {
                                 lastStartError = line
                             }
-                            if (lower.contains("common/geodata")) geoDataError = true
+                            if (lower.contains("common/geodata")) geoDataError.set(true)
                             val isError = ERROR_KEYWORDS.any { lower.contains(it) }
                             if (isError) _recentErrorCount.incrementAndGet()
                             if (com.myappvpn.BuildConfig.DEBUG) {
@@ -102,7 +107,7 @@ class XrayManager(private val context: Context) {
                         }
                     } catch (e: Exception) { /* process ended */ }
                     DiagLogs.xray.add("--- xray output closed ---")
-                }.also { it.isDaemon = true }.start()
+                }.also { it.isDaemon = true; it.start() }
             }
 
             // Reset error counter every 60s so transient errors don't linger.
@@ -121,12 +126,22 @@ class XrayManager(private val context: Context) {
             delay(STARTUP_WAIT_MS)
 
             val alive = proc.isAlive
-            if (!alive && geoDataError && allowGeoRecovery) {
-                // geoip/geosite unreadable (damaged on disk): fall back to the previous set or the
-                // bundled assets and retry once.
-                Log.w(TAG, "Xray rejected geo files — recovering and retrying")
-                if (GeoDataStore.forContext(context).recover() != null) {
-                    return@withContext start(xrayConfigJson, allowGeoRecovery = false)
+            // The process is dead: let the reader see its last lines before judging them.
+            if (!alive) readerThread.join(300)
+            if (!alive && geoDataError.get() && allowGeoRecovery) {
+                // geoip/geosite unreadable: fall back to the previous set or the bundled assets
+                // and retry once — only if the files really are damaged (a "common/geodata" error
+                // can also be e.g. a missing tag) and at most once per process.
+                val store = GeoDataStore.forContext(context)
+                if (!store.activeLooksDamaged()) {
+                    Log.w(TAG, "Xray reported a geodata error, but the geo files are intact — not recovering")
+                } else if (!geoRecoveryUsed.compareAndSet(false, true)) {
+                    Log.w(TAG, "Xray rejected geo files again — recovery already used in this process")
+                } else {
+                    Log.w(TAG, "Xray rejected geo files — recovering and retrying")
+                    if (store.recover() != null) {
+                        return@withContext start(xrayConfigJson, allowGeoRecovery = false)
+                    }
                 }
             }
             if (alive) Log.i(TAG, "XRay started successfully")

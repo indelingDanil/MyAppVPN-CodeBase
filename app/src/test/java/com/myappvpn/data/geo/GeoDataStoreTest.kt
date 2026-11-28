@@ -142,6 +142,28 @@ class GeoDataStoreTest {
         assertEquals("asset-ip", read(GeoDataSource.GEOIP))
     }
 
+    @Test fun `activeLooksDamaged only for wrong size or checksum`() {
+        val s = store()
+        s.ensureActive()
+        assertFalse("bundled set, no hashes yet", s.activeLooksDamaged())
+        val ip = "dl-ip-1"
+        val site = "dl-site-1"
+        val meta = GeoMeta(
+            source = GeoDataStore.SOURCE_DOWNLOAD,
+            sha256 = mapOf(
+                GeoDataSource.GEOIP to GeoChecksum.sha256(ip.byteInputStream()),
+                GeoDataSource.GEOSITE to GeoChecksum.sha256(site.byteInputStream()),
+            ),
+            sizes = mapOf(GeoDataSource.GEOIP to ip.length.toLong(), GeoDataSource.GEOSITE to site.length.toLong()),
+        )
+        assertTrue(s.install(stage(s, ip, site), meta))
+        assertFalse(s.activeLooksDamaged())
+        File(active, GeoDataSource.GEOIP).writeText("dl-ip-X")          // same size, other bytes
+        assertTrue(s.activeLooksDamaged())
+        File(active, GeoDataSource.GEOIP).writeText("dl-i")             // wrong size
+        assertTrue(s.activeLooksDamaged())
+    }
+
     @Test fun `no assets and no files leaves nothing active`() {
         assets.clear()
         assertNull(store().ensureActive())

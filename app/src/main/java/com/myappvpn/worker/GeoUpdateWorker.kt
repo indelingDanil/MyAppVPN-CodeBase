@@ -20,10 +20,10 @@ import dagger.assisted.AssistedInject
 import java.util.concurrent.TimeUnit
 
 /**
- * Weekly geoip.dat / geosite.dat update ([GeoDataUpdater]). WorkManager constraints can only be
- * AND-ed, so "unmetered OR charging" is two periodic works — whichever gets its conditions first
- * does the update, the other sees a fresh successful check and skips ([GeoDataUpdater.runIfDue]).
- * The manual "Обновить базы" button enqueues a one-time run that ignores the interval.
+ * Weekly geoip.dat / geosite.dat update ([GeoDataUpdater]) — UNMETERED networks only: a changed
+ * set is ~30 MB (Loyalsoldier rebuilds daily, so nearly every weekly run downloads), too much for
+ * mobile data, and while the VPN is up it also goes through the exit. Unchanged checksums skip
+ * the download ([GeoUpdateEngine]). The manual "Обновить базы" button enqueues a one-time run that ignores the interval.
  */
 @HiltWorker
 class GeoUpdateWorker @AssistedInject constructor(
@@ -46,7 +46,7 @@ class GeoUpdateWorker @AssistedInject constructor(
     companion object {
         const val KEY_MANUAL = "manual"
         const val WORK_UNMETERED = "geo_update_weekly_unmetered"
-        const val WORK_CHARGING = "geo_update_weekly_charging"
+        private const val WORK_CHARGING_LEGACY = "geo_update_weekly_charging"
         const val WORK_MANUAL = "geo_update_manual"
         private const val MAX_ATTEMPTS = 2
         private val RETRYABLE = setOf(GeoUpdateOutcome.UNREACHABLE, GeoUpdateOutcome.DOWNLOAD_FAILED)
@@ -58,18 +58,13 @@ class GeoUpdateWorker @AssistedInject constructor(
                 .setRequiresBatteryNotLow(true)
                 .setRequiresStorageNotLow(true)
                 .build()
-            val charging = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .setRequiresCharging(true)
-                .setRequiresStorageNotLow(true)
+            val request = PeriodicWorkRequestBuilder<GeoUpdateWorker>(7, TimeUnit.DAYS)
+                .setConstraints(unmetered)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.HOURS)
                 .build()
-            for ((name, constraints) in listOf(WORK_UNMETERED to unmetered, WORK_CHARGING to charging)) {
-                val request = PeriodicWorkRequestBuilder<GeoUpdateWorker>(7, TimeUnit.DAYS)
-                    .setConstraints(constraints)
-                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.HOURS)
-                    .build()
-                wm.enqueueUniquePeriodicWork(name, ExistingPeriodicWorkPolicy.KEEP, request)
-            }
+            wm.enqueueUniquePeriodicWork(WORK_UNMETERED, ExistingPeriodicWorkPolicy.KEEP, request)
+            // Earlier 2.4 builds also scheduled a "charging, any network" work (metered data).
+            wm.cancelUniqueWork(WORK_CHARGING_LEGACY)
         }
 
         fun runNow(context: Context) {

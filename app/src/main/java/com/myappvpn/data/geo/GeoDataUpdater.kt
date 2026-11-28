@@ -67,13 +67,17 @@ class GeoDataUpdater @Inject constructor(
     }
 
     /** Background trigger: runs only if no successful check happened in [MIN_INTERVAL_MS]. */
-    suspend fun runIfDue(): GeoUpdateReport? {
+    suspend fun runIfDue(): GeoUpdateReport? = mutex.withLock {
+        // Checked under the update lock: two triggers starting together can't both pass it.
         val (_, lastOkAt, _) = withContext(Dispatchers.IO) { readCheck() }
-        if (System.currentTimeMillis() - lastOkAt in 0 until MIN_INTERVAL_MS) return null
-        return update()
+        if (System.currentTimeMillis() - lastOkAt in 0 until MIN_INTERVAL_MS) return@withLock null
+        updateLocked()
     }
 
-    suspend fun update(): GeoUpdateReport = mutex.withLock {
+    suspend fun update(): GeoUpdateReport = mutex.withLock { updateLocked() }
+
+    /** Caller holds [mutex]. Unchanged checksums → UP_TO_DATE without downloading (engine). */
+    private suspend fun updateLocked(): GeoUpdateReport =
         withContext(Dispatchers.IO) {
             val socksPort = MyVpnService.activeSocksPort
             val engine = GeoUpdateEngine(
@@ -97,7 +101,6 @@ class GeoDataUpdater @Inject constructor(
             refreshInfo()
             report
         }
-    }
 
     /** (lastCheckAt, lastOkAt, lastOutcome) */
     private fun readCheck(): Triple<Long, Long, GeoUpdateOutcome?> = try {

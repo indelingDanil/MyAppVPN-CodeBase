@@ -150,6 +150,21 @@ class GeoDataStore(
         extractAssetsLocked()
     }
 
+    /**
+     * Whether the active files are actually damaged: missing / wrong size, or — when the meta has
+     * them — a SHA-256 mismatch (reads ~30 MB; only called after Xray rejected the files).
+     * A geodata error with intact files is something else (e.g. a tag missing from the set).
+     */
+    fun activeLooksDamaged(): Boolean = synchronized(LOCK) {
+        val meta = readMeta(metaFile)
+        if (!isIntact(activeDir, meta)) return@synchronized true
+        meta?.sha256.orEmpty().any { (name, sha) ->
+            val f = File(activeDir, name)
+            name in files && sha.isNotEmpty() &&
+                !(try { GeoChecksum.sha256(f) } catch (e: IOException) { "" }).equals(sha, ignoreCase = true)
+        }
+    }
+
     /** Puts back the set replaced by the last [install]. False if there is none / it's damaged. */
     fun rollback(): Boolean = synchronized(LOCK) { restorePrevLocked() }
 
