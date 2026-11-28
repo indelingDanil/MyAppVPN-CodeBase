@@ -6,7 +6,7 @@ import org.json.JSONObject
 
 object XrayConfigBuilder {
 
-    /** Observatory probe target — server must reach Telegram (HTTP 200) to be "alive". */
+    /** Observatory probe target — a server must reach Telegram (any HTTP answer) to be "alive". */
     const val TELEGRAM_PROBE_URL = "https://t.me/"
 
     /** Loopback + TUN subnet destinations that proxy clients must never reach through Xray. */
@@ -186,15 +186,54 @@ object XrayConfigBuilder {
     }
 
     /**
-     * Builds a balancer config: one VLESS outbound per server (tags "proxy-0"…"proxy-N"),
-     * an observatory that probes each via a real HTTP request, and routing through a
-     * balancerTag with the `leastPing` strategy. Xray picks the best alive server and
-     * switches seamlessly in-core when one dies — no tunnel restart.
+     * Per-pool knowledge the app has and Xray doesn't, for [buildBalancer]. Indices are proxy-N.
+     *
+     * @param fallbackIndex balancer `fallbackTag` target — the best recently verified pool server
+     *   (ConfigRepository.balancerHints). Null / out of range → proxy-0.
+     * @param verifiedIndices pool servers with a fresh "verified working" stamp; the others get
+     *   [COST_UNVERIFIED]. Null = unknown → no unverified penalty at all.
+     */
+    data class BalancerHints(
+        val fallbackIndex: Int? = null,
+        val verifiedIndices: Set<Int>? = null,
+    )
+
+    // ── Auto balancer tuning (checked against Xray v26.11.9 app/observatory/burst + app/router) ──
+    // burstObservatory: each outbound is probed SAMPLING times per INTERVAL×SAMPLING round at
+    // random moments (no fixed cadence for DPI to spot); the ring buffer keeps SAMPLING results,
+    // valid for 2 rounds. Every probe is a fresh connection (keep-alive off) through the outbound.
+    // 1m×4 = one probe per server per minute on average: 2× the old observatory's traffic
+    // (30s would be 4×, ~50 MB/h on mobile for a 50-server pool) — the tolerance filter below
+    // still drops a dying server after its 2nd failed probe (~2 min).
+    const val BURST_INTERVAL = "1m"
+    const val BURST_SAMPLING = 4
+    const val BURST_TIMEOUT = "4s"
+    /**
+     * Fetched DIRECTLY by the Xray process (outside the TUN) only after a failed probe: if this
+     * fails too, the local network is down and the failure is NOT counted against the server.
+     * ya.ru: reachable on RU mobile whitelists (where gstatic / Cloudflare may not be).
+     */
+    const val CONNECTIVITY_CHECK_URL = "https://ya.ru/"
+    // leastLoad: one node (stable exit IP); drop nodes whose average probe time ≥ MAX_RTT or with
+    // more than 1 of the last 4 probes failed; costs scale the sort key (RTT deviation) by √cost.
+    const val LEAST_LOAD_EXPECTED = 1
+    const val LEAST_LOAD_MAX_RTT = "2s"
+    const val LEAST_LOAD_TOLERANCE = 0.25
+    const val COST_HYSTERIA2 = 1.5
+    const val COST_UNVERIFIED = 2.0
+
+    /**
+     * Builds a balancer config: one outbound per server (tags "proxy-0"…"proxy-N"), a
+     * burstObservatory that probes each via real HTTPS requests to Telegram, and routing through
+     * a balancer with the `leastLoad` strategy (see [balancerJson]). The app normally PINS the
+     * balancer (`xray api bo`) and only reads its pick (`bi` "Selects") to choose a re-pin target;
+     * the strategy alone routes while nothing is pinned (start-up, API disabled).
      */
     fun buildBalancer(
         configs: List<VlessConfig>,
         socksPort: Int = 10808,
         apiSocketPath: String = API_SOCKET_PLACEHOLDER,
+        hints: BalancerHints = BalancerHints(),
     ): String {
         val listenAddr = "127.0.0.1"   // always loopback (hotspot inbounds are added separately)
         val root = JSONObject()
@@ -207,8 +246,9 @@ object XrayConfigBuilder {
         // DNS: DnsConfigInjector.applyDefaults at the end (needs outbounds + balancer).
 
         // Local control API — RoutingService only (balancer override `bo` / info `bi`: the app
-        // pins the balancer to a chosen proxy without restarting Xray). ObservatoryService was
-        // never queried by the app, so it's not exposed. Reachable only via the Unix socket at
+        // pins the balancer to a chosen proxy without restarting Xray). ObservatoryService is not
+        // exposed: the bundled `xray api` CLI has no command for it (reading GetOutboundStatus
+        // would need an in-app gRPC client — future work). Reachable only via the Unix socket at
         // [apiSocketPath] in the app's private dir (see [apiInbound]), never a TCP port.
         root.put("api", JSONObject().apply {
             put("tag", "api")
@@ -258,27 +298,16 @@ object XrayConfigBuilder {
             })
         })
 
-        // Observatory — periodic real HTTP probe of every proxy-* outbound.
-        // Probe Telegram specifically: a server is only considered "alive" if it can
-        // actually reach t.me (HTTP 200), so the balancer never routes through servers
-        // that ping fast but can't unblock Telegram. TCP ping alone is insufficient.
-        root.put("observatory", JSONObject().apply {
-            put("subjectSelector", JSONArray().apply { put("proxy-") })
-            put("probeURL", TELEGRAM_PROBE_URL)
-            put("probeInterval", "2m")
-            put("enableConcurrency", true)
-        })
+        // burstObservatory (replaces `observatory`: Xray registers both as THE observatory
+        // feature, so only one may exist). Probe Telegram specifically: a server only counts as
+        // alive if it actually reaches t.me through the tunnel — fast-ping-but-can't-unblock
+        // servers never win. Any HTTP answer counts (Xray checks no status code).
+        root.put("burstObservatory", burstObservatoryJson())
 
-        // Routing: private → direct; everything else → balancer (leastPing)
+        // Routing: private → direct; everything else → balancer (leastLoad)
         root.put("routing", JSONObject().apply {
             put("domainStrategy", "IPIfNonMatch")
-            put("balancers", JSONArray().apply {
-                put(JSONObject().apply {
-                    put("tag", "balancer")
-                    put("selector", JSONArray().apply { put("proxy-") })
-                    put("strategy", JSONObject().apply { put("type", "leastPing") })
-                })
-            })
+            put("balancers", JSONArray().apply { put(balancerJson(configs, hints)) })
             put("rules", JSONArray().apply {
                 // API calls (loopback dokodemo-door) → api handler. MUST be first.
                 put(JSONObject().apply {
@@ -309,6 +338,75 @@ object XrayConfigBuilder {
         applyLocalBlockRules(root)
         DnsConfigInjector.applyDefaults(root)   // last, like prepareConfig: dns-internal rule first
         return root.toString(2)
+    }
+
+    /** `burstObservatory` for [buildBalancer]: randomized Telegram HEAD probes of every proxy-*. */
+    fun burstObservatoryJson(): JSONObject = JSONObject().apply {
+        put("subjectSelector", JSONArray().apply { put("proxy-") })
+        put("pingConfig", JSONObject().apply {
+            put("destination", TELEGRAM_PROBE_URL)
+            put("connectivity", CONNECTIVITY_CHECK_URL)
+            put("interval", BURST_INTERVAL)
+            put("sampling", BURST_SAMPLING)
+            put("timeout", BURST_TIMEOUT)
+            put("httpMethod", "HEAD")
+        })
+    }
+
+    /**
+     * The Auto balancer (Xray v26.11.9 semantics):
+     *  - `leastLoad` sorts qualified nodes by RTT deviation × √cost (then average RTT) and, with
+     *    `expected: 1` and no `baselines`, always returns the single best one — no per-connection
+     *    dice roll, so banks / captchas see one exit IP. Baselines would make it pick randomly
+     *    among every node under the baseline, so they are deliberately not set.
+     *  - qualified = alive (≥1 successful probe in the window), average probe time < `maxRTT`,
+     *    failed/all ≤ `tolerance`.
+     *  - `fallbackTag` is used only when there is no override AND nothing qualifies (all dead,
+     *    or no probe finished yet right after start). Without it Xray falls through to the
+     *    default handler = the first outbound (proxy-0, an arbitrary server). Never "direct".
+     *  - An override set via `xray api bo` wins over all of this (Balancer.PickOutbound), and
+     *    `bi` "Selects" lists the strategy's pick (GetPrincipleTarget) — same shape as leastPing.
+     */
+    fun balancerJson(configs: List<VlessConfig>, hints: BalancerHints = BalancerHints()): JSONObject {
+        val fallback = hints.fallbackIndex?.takeIf { it in configs.indices } ?: 0
+        return JSONObject().apply {
+            put("tag", "balancer")
+            put("selector", JSONArray().apply { put("proxy-") })
+            put("fallbackTag", "proxy-$fallback")
+            put("strategy", JSONObject().apply {
+                put("type", "leastLoad")
+                put("settings", JSONObject().apply {
+                    put("expected", LEAST_LOAD_EXPECTED)
+                    put("maxRTT", LEAST_LOAD_MAX_RTT)
+                    put("tolerance", LEAST_LOAD_TOLERANCE)
+                    val costs = leastLoadCosts(configs, hints)
+                    if (costs.length() > 0) put("costs", costs)
+                })
+            })
+        }
+    }
+
+    /**
+     * leastLoad `costs`, one regexp entry per distinct cost. Exact anchored tags: a plain `match`
+     * is a substring test in Xray (WeightManager), so "proxy-1" would also hit proxy-10…19.
+     */
+    private fun leastLoadCosts(configs: List<VlessConfig>, hints: BalancerHints): JSONArray {
+        val byCost = sortedMapOf<Double, MutableList<Int>>()
+        configs.forEachIndexed { i, cfg ->
+            var cost = 1.0
+            if (cfg.isHysteria2) cost *= COST_HYSTERIA2
+            if (hints.verifiedIndices != null && i !in hints.verifiedIndices) cost *= COST_UNVERIFIED
+            if (cost != 1.0) byCost.getOrPut(cost) { mutableListOf() }.add(i)
+        }
+        return JSONArray().apply {
+            byCost.forEach { (cost, idx) ->
+                put(JSONObject().apply {
+                    put("regexp", true)
+                    put("match", "^proxy-(${idx.joinToString("|")})$")
+                    put("value", cost)
+                })
+            }
+        }
     }
 
     /**

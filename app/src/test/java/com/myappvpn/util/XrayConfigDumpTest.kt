@@ -60,7 +60,8 @@ class XrayConfigDumpTest {
             x.HY2_SALAMANDER, x.HY2_PLAIN, x.HY2_QUIC_ONLY, x.PLAINTEXT_PRIVATE, x.PLAINTEXT_PUBLIC)
             .mapNotNull { VlessUriParser.parse(it) }
         assertTrue(pool.size == 9)   // the public plaintext server is filtered out
-        val balancer = XrayConfigBuilder.buildBalancer(pool)
+        val balancer = XrayConfigBuilder.buildBalancer(pool,
+            hints = XrayConfigBuilder.BalancerHints(fallbackIndex = 2, verifiedIndices = setOf(0, 2, 5)))
         dump("08_balancer_mixed", prepare(balancer, fragment = false, withDns = false))
         dump("09_balancer_mixed_fragment", prepare(balancer, fragment = true, withDns = false))
         dump("10_balancer_fragment_dns", prepare(balancer, fragment = true, withDns = true))

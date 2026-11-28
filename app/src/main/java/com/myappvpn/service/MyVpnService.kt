@@ -2306,7 +2306,7 @@ class MyVpnService : VpnService() {
 
     /**
      * Reads `xray api bi`. Returns (overrideTag, selectsTag): the current override target and the
-     * balancer's own best-alive pick (leastPing "Selects"). Either may be null.
+     * balancer's own best-alive pick (leastLoad "Selects"). Either may be null.
      */
     private suspend fun balancerInfo(): Pair<String?, String?> {
         val out = xrayManager.xrayApi("bi", apiServerArg(), "balancer") ?: return null to null
@@ -2348,7 +2348,7 @@ class MyVpnService : VpnService() {
     }
 
     /**
-     * Pin the balancer's best-alive pick (its leastPing "Selects") so the route stays put instead
+     * Pin the balancer's best-alive pick (its leastLoad "Selects") so the route stays put instead
      * of drifting between similar-ping servers. Marks that server verified (feeds the 24h pool).
      * No-op (returns false) if the API/observatory has no pick yet.
      */
@@ -2408,7 +2408,7 @@ class MyVpnService : VpnService() {
      * inbounds (their ports on the hotspot IP may be taken by another app), turn sharing off for
      * this session and retry once — the VPN itself must still come up. Last resort: retry
      * without the control API (Unix-socket listener) — Auto mode then runs on the balancer's
-     * own leastPing choice without pinning, and the API stays off for this service instance.
+     * own leastLoad choice without pinning, and the API stays off for this service instance.
      */
     private suspend fun startXray(prepared: String): Boolean {
         if (startXrayInner(prepared)) return true
@@ -2492,16 +2492,26 @@ class MyVpnService : VpnService() {
         val outs = root.getJSONArray("outbounds")
         val kept = JSONArray()
         var removed = false
-        var proxies = 0
+        var firstProxy: String? = null
         for (i in 0 until outs.length()) {
             val o = outs.getJSONObject(i)
             val t = o.optString("tag")
             if (t == tag) { removed = true; continue }
-            if (t.startsWith("proxy-")) proxies++
+            if (t.startsWith("proxy-") && firstProxy == null) firstProxy = t
             kept.put(o)
         }
-        if (!removed || proxies == 0) null
-        else { root.put("outbounds", kept); root.toString(2) }
+        if (!removed || firstProxy == null) null
+        else {
+            root.put("outbounds", kept)
+            // A balancer fallbackTag pointing at the dropped outbound would silently fall through
+            // to Xray's default handler — move it to a surviving proxy instead.
+            val balancers = root.optJSONObject("routing")?.optJSONArray("balancers")
+            for (i in 0 until (balancers?.length() ?: 0)) {
+                val b = balancers!!.optJSONObject(i) ?: continue
+                if (b.optString("fallbackTag") == tag) b.put("fallbackTag", firstProxy)
+            }
+            root.toString(2)
+        }
     } catch (e: Exception) {
         null
     }
@@ -2538,7 +2548,10 @@ class MyVpnService : VpnService() {
             balancerPoolIds = pairs.map { it.first.id }   // refresh proxy-N mapping
             pinnedTag = null                              // restart drops any override
             val json = prepareConfig(
-                XrayConfigBuilder.buildBalancer(pairs.map { it.second }, ports.socks, xrayManager.apiSocketPath)
+                XrayConfigBuilder.buildBalancer(
+                    pairs.map { it.second }, ports.socks, xrayManager.apiSocketPath,
+                    hints = ConfigRepository.balancerHints(pairs.map { it.first }),
+                )
             )
             lastXrayConfig = json
             startXray(json)   // stops the old (or blackhole) process first

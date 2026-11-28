@@ -10,6 +10,7 @@ import com.myappvpn.data.remote.SubscriptionUrls
 import com.myappvpn.data.remote.UserAgentFallback
 import com.myappvpn.data.remote.UserAgents
 import com.myappvpn.service.MyVpnService
+import com.myappvpn.util.XrayConfigBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +45,27 @@ class ConfigRepository @Inject constructor(
         /** Always-current mirror host; preferred over CDN mirrors that may serve stale copies. */
         private const val FRESH_HOST = "raw.githubusercontent.com"
         private const val FRESH_GRACE_MS = 5_000L
+        /** "Verified working" stamps younger than this count for the balancer hints (24h pool). */
+        private const val VERIFIED_WINDOW_MS = 24 * 60 * 60_000L
+
+        /**
+         * Balancer hints for an ordered pool (index == proxy-N): which members carry a fresh
+         * "verified working" stamp (the rest get a leastLoad cost), and the `fallbackTag` target
+         * used when no member qualifies — the best (lowest [ServerProfile.score]) verified one;
+         * with none verified, the best non-Hysteria2 one (UDP is the likelier casualty of a bad
+         * network); last resort index 0. Deterministic for a given pool, so the fallback exit is
+         * stable for the whole session.
+         */
+        fun balancerHints(pool: List<ServerProfile>, now: Long = System.currentTimeMillis()): XrayConfigBuilder.BalancerHints {
+            val verified = pool.indices.filterTo(LinkedHashSet()) {
+                val s = pool[it]
+                s.validationState == "VERIFIED" && s.verifiedAt > 0 && now - s.verifiedAt < VERIFIED_WINDOW_MS
+            }
+            val fallback = verified.minByOrNull { pool[it].score() }
+                ?: pool.indices.filter { !pool[it].isHysteria2 }.minByOrNull { pool[it].score() }
+                ?: 0
+            return XrayConfigBuilder.BalancerHints(fallbackIndex = fallback, verifiedIndices = verified)
+        }
     }
 
     /** Serializes refreshes (worker / pull-to-refresh / in-tunnel refresh) — one at a time. */
