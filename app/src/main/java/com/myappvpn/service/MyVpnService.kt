@@ -164,16 +164,20 @@ class MyVpnService : VpnService() {
 
         // Socket-owner server of the live TUN (GitHub issue #8) — read by diagnostics.
         @Volatile private var liveOwnerServer: OwnerUidServer? = null
+        // Why the owner check is off for the live TUN (Android 10 policy); null = on / no TUN.
+        @Volatile private var liveOwnerOffReason: String? = null
 
         /**
          * One-line state of the tun2socks socket-owner check for diagnostics, e.g.
-         * "on, queries=120 denied=3 errors=0, last denied: tcp 172.19.0.1:40000 1.2.3.4:443 (…)".
-         * null = no TUN (not connected).
+         * "on, queries=120 denied=3 errors=0 ownerCheckDegraded=false, last denied: tcp 172.19.0.1:40000 1.2.3.4:443 (…)"
+         * or "off (api 29 < 30)". null = no TUN (not connected).
          */
         fun ownerCheckStats(): String? {
-            val s = liveOwnerServer ?: return null
+            val s = liveOwnerServer ?: return liveOwnerOffReason?.let { "off ($it)" }
             return buildString {
                 append("on, queries=${s.queries.get()} denied=${s.denied.get()} errors=${s.errors.get()}")
+                append(" ownerCheckDegraded=${s.ownerCheckDegraded}")
+                if (s.ownerCheckDegraded) append(" invalidUidAllowed=${s.invalidUidAllowed}")
                 s.lastDenied?.let { append(", last denied: ").append(it) }
             }
         }
@@ -1253,6 +1257,16 @@ class MyVpnService : VpnService() {
      */
     private fun restartOwnerUidServer(allowedAppIds: Set<Int>?) {
         ownerUidServer?.stop()
+        if (!OwnerCheckPolicy.isOwnerCheckEnabled(Build.VERSION.SDK_INT)) {
+            // Android 10: getConnectionOwnerUid returns INVALID_UID for legit sockets on some
+            // devices → every TCP flow would be dropped. tun2socks runs without -owner-socket.
+            ownerUidServer = null
+            liveOwnerServer = null
+            liveOwnerOffReason = "api ${Build.VERSION.SDK_INT} < ${OwnerCheckPolicy.MIN_SDK_FOR_OWNER_CHECK}"
+            Log.i(TAG, "Owner check: off on API ${Build.VERSION.SDK_INT} (policy)")
+            return
+        }
+        liveOwnerOffReason = null
         val server = OwnerUidServer(this, allowedAppIds)
         if (server.start()) {
             ownerUidServer = server
@@ -1269,6 +1283,7 @@ class MyVpnService : VpnService() {
         ownerUidServer?.stop()
         ownerUidServer = null
         liveOwnerServer = null
+        liveOwnerOffReason = null
     }
 
     // ── Underlying network tracking ────────────────────────────────────────────
