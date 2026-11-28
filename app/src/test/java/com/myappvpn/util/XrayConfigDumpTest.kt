@@ -69,5 +69,31 @@ class XrayConfigDumpTest {
         val of = XrayConfigBuilder.buildSocksChain(10808, 20808, "bridge-user", "bridge-pass")
         dump("12_openflux_fragment_pref_on_dns", prepare(of, fragment = true, withDns = true, openFlux = true))
         dump("13_blackhole", prepare(XrayConfigBuilder.buildBlackhole(10808), fragment = true, withDns = false))
+
+        // Default DNS (parallel DoH ×3 + plain-UDP fallback group) and a DoH-only user list.
+        val defaultDns = EffectiveDns(emptyList(), emptyMap(), DnsConfigInjector.STRATEGY_IPV4)
+        val dohOnly = EffectiveDns(
+            listOf(XrayDnsEntry("https://dns.adguard-dns.com/dns-query"), XrayDnsEntry("https://9.9.9.9/dns-query")),
+            mapOf("dns.adguard-dns.com" to listOf("94.140.14.14", "94.140.15.15")),
+            DnsConfigInjector.STRATEGY_IP,
+        )
+        dump("14_single_default_dns", DnsConfigInjector.inject(prepare(XrayConfigBuilder.build(p(x.TLS_WS)), false, false), defaultDns))
+        dump("15_balancer_doh_only_dns", DnsConfigInjector.inject(prepare(balancer, false, false), dohOnly))
+        dump("16_openflux_default_dns", DnsConfigInjector.inject(
+            prepare(of, fragment = false, withDns = false, openFlux = true), DnsConfigInjector.restrictToDoh443(defaultDns)))
+
+        // Hotspot inbounds as MyVpnService.rewriteLocalPorts adds them (sniffing included).
+        val hs = JSONObject(XrayConfigBuilder.build(p(x.REALITY_VISION)))
+        hs.getJSONArray("inbounds").put(JSONObject()
+            .put("tag", "hotspot-http").put("port", 18080).put("listen", "192.168.43.1").put("protocol", "http")
+            .put("sniffing", XrayConfigBuilder.sniffing())
+            .put("settings", JSONObject().put("allowTransparent", false)))
+        hs.getJSONArray("inbounds").put(JSONObject()
+            .put("tag", "hotspot-socks").put("port", 11080).put("listen", "192.168.43.1").put("protocol", "socks")
+            .put("sniffing", XrayConfigBuilder.sniffing())
+            .put("settings", JSONObject().put("auth", "password").put("udp", true).put("ip", "192.168.43.1")
+                .put("accounts", org.json.JSONArray().put(JSONObject().put("user", "u").put("pass", "p")))))
+        XrayConfigBuilder.applyLocalBlockRules(hs, listOf("hotspot-http", "hotspot-socks"), "192.168.43.1", 24)
+        dump("17_single_hotspot_default_dns", DnsConfigInjector.inject(hs.toString(), defaultDns))
     }
 }

@@ -1099,6 +1099,7 @@ class MyVpnService : VpnService() {
                 put("port", hotspot.httpPort)
                 put("listen", hotspot.ip)
                 put("protocol", "http")
+                put("sniffing", XrayConfigBuilder.sniffing())   // same as the main inbound
                 put("settings", JSONObject().apply { put("allowTransparent", false) })
             })
             out.put(JSONObject().apply {
@@ -1106,6 +1107,7 @@ class MyVpnService : VpnService() {
                 put("port", hotspot.socksPort)
                 put("listen", hotspot.ip)
                 put("protocol", "socks")
+                put("sniffing", XrayConfigBuilder.sniffing())
                 put("settings", JSONObject().apply {
                     put("auth", "password")
                     put("accounts", JSONArray().apply {

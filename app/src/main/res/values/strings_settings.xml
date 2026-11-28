@@ -97,7 +97,7 @@
     <!-- DNS -->
     <string name="dns_title">DNS-серверы</string>
     <string name="dns_cd_back">Назад</string>
-    <string name="dns_summary_default">По умолчанию (Cloudflare, Google DoH)</string>
+    <string name="dns_summary_default">По умолчанию (Cloudflare, Google, Quad9 DoH)</string>
     <string name="dns_intro">Свои DNS-серверы. Запросы идут через VPN-туннель. Изменения применяются сразу при активном подключении.</string>
     <string name="dns_order_hint">Порядок важен: серверы опрашиваются сверху вниз. Всего — до %1$d, включённых одновременно — не более %2$d.</string>
     <string name="dns_input_placeholder" translatable="false">1.1.1.1, tcp://9.9.9.9:53, https://…/dns-query</string>
@@ -105,8 +105,8 @@
     <string name="dns_add_button">Добавить сервер</string>
     <string name="dns_presets_label">Добавить:</string>
     <string name="dns_preset_already_added">уже добавлен</string>
-    <string name="dns_list_empty">Список пуст — используются серверы по умолчанию (Cloudflare, Google DoH).</string>
-    <string name="dns_all_disabled">Все серверы выключены — используются серверы по умолчанию (Cloudflare, Google DoH).</string>
+    <string name="dns_list_empty">Список пуст — используются серверы по умолчанию (Cloudflare, Google, Quad9 DoH).</string>
+    <string name="dns_all_disabled">Все серверы выключены — используются серверы по умолчанию (Cloudflare, Google, Quad9 DoH).</string>
     <string name="dns_ipv6_title">IPv6-ответы (AAAA)</string>
     <string name="dns_ipv6_on">Возвращать IPv4- и IPv6-адреса</string>
     <string name="dns_ipv6_off">Только IPv4 (рекомендуется)</string>
@@ -116,7 +116,7 @@
     <string name="dns_delete_confirm">Удалить</string>
     <string name="dns_cancel">Отмена</string>
     <string name="dns_reset_title">Сбросить DNS?</string>
-    <string name="dns_reset_message">Список будет очищен, будут использоваться серверы по умолчанию (Cloudflare, Google DoH). IPv6-ответы выключатся.</string>
+    <string name="dns_reset_message">Список будет очищен, будут использоваться серверы по умолчанию (Cloudflare, Google, Quad9 DoH). IPv6-ответы выключатся.</string>
     <string name="dns_reset_confirm">Сбросить</string>
     <string name="dns_cd_move_up">Поднять %1$s выше</string>
     <string name="dns_cd_move_down">Опустить %1$s ниже</string>
