@@ -95,6 +95,11 @@ class MyVpnService : VpnService() {
         private const val OPENFLUX_CARRIER_CONNECT_WAIT_MS = 20_000L
         // Sticky balancer: only re-check the active route's Telegram reachability this often.
         private const val BALANCER_PROBE_INTERVAL_MS = 5 * 60_000L
+        // Auto: full balancer rebuilds (re-fetch + Xray restart + side tests) at most this often.
+        private const val BALANCER_REBUILD_MIN_INTERVAL_MS = 10 * 60_000L
+        // Connect-time app-path checks (holding opMutex): no new check is started after this long;
+        // the session goes CONNECTED with "checking…" and the watchdog finishes the job.
+        private const val CONNECT_CHECK_BUDGET_MS = 12_000L
         // Network handover during connect: how long the connect waits for the debounce / rate
         // limit before restarting Xray, how often a check may be cut short by a handover before
         // the connect goes on unverified, and the longest pause for the new network to settle.
@@ -310,6 +315,9 @@ class MyVpnService : VpnService() {
     // Set by beginAppPathVerification(): the next watchdog checks the app path right away
     // (after a hot-switch / recovery) instead of after its grace period.
     @Volatile private var verifyAppPathOnWatchdogStart = false
+    // Auto: pins that failed the connect-time app-path check (the connect ended with "no
+    // internet") — seeds the first watchdog's app-path episode, not blamed yet.
+    @Volatile private var connectAppPathFailedTags: Set<String> = emptySet()
     private var splitTunnelObserverJob: Job? = null
     private var backgroundProbeJob: Job? = null
     private var poolReverifyJob: Job? = null
@@ -1221,6 +1229,10 @@ class MyVpnService : VpnService() {
             warmUpPinFast()
             connectedServerForTag(pinnedTag)?.let { _connectedServer.value = it }
         }
+        // DNS / routing changes are the likeliest way to break (or fix) the apps' path, and Auto
+        // may sit on a new pin: re-verify now instead of showing the old verdict for a tick.
+        beginAppPathVerification()
+        startWatchdog()
     }
 
     // ── TUN building ───────────────────────────────────────────────────────────
@@ -1714,14 +1726,26 @@ class MyVpnService : VpnService() {
      * failed one that overlapped the handover window doesn't count — Xray is restarted on the
      * new network ([applyHandoverLocked], same pin) and the check runs again. No server is marked
      * failed or re-pinned for it. Returns false only if that restart failed (connect fails).
+     *
+     * Auto: a failed server is not marked failed here — only once another server passes (then
+     * it's provably that server). If none passes, the tried pins seed the watchdog's app-path
+     * episode ([AutoAppPathEpisode]). The whole loop holds opMutex, so after
+     * [CONNECT_CHECK_BUDGET_MS] no new check starts: the session goes CONNECTED with "checking…"
+     * and the watchdog continues right away (hot-switch / observers don't wait ~35 s).
      */
     private suspend fun verifyAppPathOnConnectLocked(): Boolean {
         appPathTracker.restart(AppPathHealth.CHECKING)
         _appPathHealth.value = AppPathHealth.CHECKING
+        connectAppPathFailedTags = emptySet()
         var retriedSame = false
         var alternatives = 0
         var handoverRetries = 0
-        val tried = HashSet<String>().apply { pinnedTag?.let { add(it) } }
+        var checks = 0
+        val startedAt = nowMs()
+        // Warm-up found no pin → the route that is checked is the balancer's own pick: count it
+        // as tried so the first "alternative" isn't the same server again.
+        val firstTag = pinnedTag ?: if (balancerMode && !apiDisabled) balancerInfo().second else null
+        val tried = LinkedHashSet<String>().apply { firstTag?.let { add(it) } }
         while (true) {
             when (applyHandoverLocked()) {
                 false -> return false
@@ -1732,6 +1756,14 @@ class MyVpnService : VpnService() {
                     _appPathHealth.value = AppPathHealth.CHECKING
                 }
                 null -> Unit
+            }
+            if (checks > 0 && nowMs() - startedAt >= CONNECT_CHECK_BUDGET_MS) {
+                Log.w(TAG, "App path: connect check budget used up after $checks checks — the watchdog continues")
+                if (balancerMode) connectAppPathFailedTags = tried.toSet() - setOfNotNull(pinnedTag)
+                appPathTracker.restart(AppPathHealth.CHECKING)
+                _appPathHealth.value = AppPathHealth.CHECKING
+                verifyAppPathOnWatchdogStart = true
+                return true
             }
             val report = when (val check = runAppPathCheckUnlessHandover()) {
                 is ConnectCheck.Done -> check.report
@@ -1756,6 +1788,7 @@ class MyVpnService : VpnService() {
                 _appPathHealth.value = AppPathHealth.UNKNOWN
                 return true
             }
+            checks++
             appPathTracker.record(report.result)
             val next = if (AppPathPolicy.isFailure(report.result) && retriedSame && balancerMode && !apiDisabled &&
                 alternatives < AppPathPolicy.MAX_CONNECT_ALTERNATIVES
@@ -1773,20 +1806,37 @@ class MyVpnService : VpnService() {
                     val tag = next!!
                     tried.add(tag)
                     alternatives++
-                    // The current pick can't serve apps → out of the 24h working pool.
-                    tagToServerId(pinnedTag)?.let { safeDb("markFailed") { configRepository.markFailed(it) } }
+                    // Not marked failed yet: only another server passing proves it's this one.
                     if (!pinBalancer(tag)) {
                         Log.w(TAG, "App path: re-pin to $tag failed")
+                        connectAppPathFailedTags = tried.toSet() - tag
                         _appPathHealth.value = AppPathHealth.NO_INTERNET
                         return true
                     }
-                    recordPin(tag)
+                    // The UI follows the pin; VERIFIED only after its own check passes.
+                    pinnedTag = tag
+                    connectedServerForTag(tag)?.let { _connectedServer.value = it }
                     Log.i(TAG, "App path failed — re-pinned to $tag (server=${tagToServerId(tag)})")
                     retriedSame = true   // the resolver is warm now: one check per alternative
                     appPathTracker.restart(AppPathHealth.CHECKING)
                     delay(1_000L)
                 }
                 else -> {
+                    if (balancerMode && alternatives > 0) {
+                        when (decision) {
+                            AppPathPolicy.ConnectDecision.CONNECTED_OK -> {
+                                // Another server serves apps → the earlier picks were at fault.
+                                tried.filter { it != pinnedTag }.forEach { t ->
+                                    tagToServerId(t)?.let { safeDb("markFailed") { configRepository.markFailed(it) } }
+                                }
+                                tagToServerId(pinnedTag)?.let { safeDb("markVerified") { configRepository.markVerified(it) } }
+                            }
+                            AppPathPolicy.ConnectDecision.CONNECTED_NO_INTERNET -> connectAppPathFailedTags = tried.toSet()
+                            else -> Unit
+                        }
+                    } else if (balancerMode && decision == AppPathPolicy.ConnectDecision.CONNECTED_NO_INTERNET) {
+                        connectAppPathFailedTags = tried.toSet()
+                    }
                     _appPathHealth.value = AppPathPolicy.healthFor(decision)
                     return true
                 }
@@ -1837,11 +1887,23 @@ class MyVpnService : VpnService() {
             // Still the live watchdog of a CONNECTED session? (checked under the lock before acting)
             fun stillCurrent() = isActive && _vpnState.value == VpnState.CONNECTED
 
+            // Auto: consecutive real TUNNEL failures (Telegram probe / Xray errors) of the pin —
+            // drives re-pin and rebuild. App-path-only failures live in [autoEpisode].
             var failStreak = 0
+            // Manual: separate HTTP (kill switch) and app-path (restart + warning) tracks.
+            val manual = ManualHealthTracker()
+            // When to run the app-path check (frequent only while unverified / failing).
+            val cadence = AppPathCadence()
+            // Auto: "apps' path fails while Telegram works" episode (deferred blame, hold).
+            val autoEpisode = AutoAppPathEpisode().apply {
+                seed(connectAppPathFailedTags)
+                connectAppPathFailedTags = emptySet()
+            }
             // Fresh route after a switch / recovery: check the apps' path now (and once more on
             // failure) instead of after the grace period.
             val verifyFirst = verifyAppPathOnWatchdogStart
             verifyAppPathOnWatchdogStart = false
+            var startFailing = false
             if (verifyFirst) {
                 // After a handover restart: let the new network settle first.
                 delay(maxOf(1_500L, handover.settleRemainingMs(nowMs())))
@@ -1851,37 +1913,45 @@ class MyVpnService : VpnService() {
                     r = runAppPathCheckSettled()
                     if (r != null) appPathTracker.record(r.result)
                 }
+                if (r != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(r.result))
                 if (stillCurrent()) {
                     _appPathHealth.value = if (r == null) AppPathHealth.UNKNOWN else appPathTracker.health
                 }
-                if (r != null && AppPathPolicy.isFailure(r.result)) failStreak = 1
+                startFailing = r != null && AppPathPolicy.isFailure(r.result)
             } else if (_appPathHealth.value == AppPathHealth.NO_INTERNET) {
-                failStreak = 1   // connected with failed app-path checks → act on the next tick
+                startFailing = true   // connected with failed app-path checks → act on the next tick
+            } else if (_appPathHealth.value == AppPathHealth.OK) {
+                cadence.onChecked(nowMs(), failed = false)   // the connect check just passed
             }
             // Jittered grace period (skipped when the route is already known to fail).
-            if (failStreak == 0) delay(30_000L + (Math.random() * 10_000L).toLong())
+            if (!startFailing) delay(30_000L + (Math.random() * 10_000L).toLong())
             var successRecorded = false
             var lastTgProbeAt = 0L   // balancer: timestamp of last Telegram reachability probe
-            // Manual mode: one same-config restart per failure episode (reset by a good check).
-            var manualRestartUsed = false
-            // Manual: only the apps' path fails after the restart → warned once, session kept.
-            var appPathOnlyNoted = false
-            // Auto: pins that failed the app-path check in the current failure episode (so the
-            // re-pin walks the pool instead of bouncing between two bad servers).
-            val appPathFailedTags = HashSet<String>()
+            var holdLogged = false
+            // Auto: rebuilds (re-fetch + Xray restart + up to 12 side tests) at most every 10 min.
+            val rebuildGate = MinIntervalGate(BALANCER_REBUILD_MIN_INTERVAL_MS)
             while (isActive) {
                 // Randomized intervals to avoid DPI fingerprinting fixed-cadence health checks
                 val jitter = (Math.random() * 15_000L).toLong()
-                delay(if (failStreak == 0) 30_000L + jitter else 8_000L + jitter)
+                val fast = startFailing || if (balancerMode) {
+                    failStreak > 0 || (appPathTracker.failStreak > 0 && !autoEpisode.holding) ||
+                        appPathTracker.health == AppPathHealth.CHECKING
+                } else {
+                    manual.needsFastTick || appPathTracker.health == AppPathHealth.CHECKING
+                }
+                startFailing = false
+                delay(if (fast) 8_000L + jitter else 30_000L + jitter)
                 if (_vpnState.value != VpnState.CONNECTED) break
 
                 // Wi-Fi ↔ mobile handover since the last tick: probes failing around it say
                 // nothing about the server — start a fresh failure episode.
                 if (networkSwitched) {
                     networkSwitched = false
-                    if (failStreak > 0 || manualRestartUsed) Log.i(TAG, "Network handover — resetting failure streak")
+                    if (failStreak > 0 || manual.httpFailStreak > 0 || manual.appPathFailStreak > 0 || manual.httpRestartUsed) {
+                        Log.i(TAG, "Network handover — resetting failure streak")
+                    }
                     failStreak = 0
-                    manualRestartUsed = false
+                    manual.reset()
                     continue
                 }
 
@@ -1913,15 +1983,14 @@ class MyVpnService : VpnService() {
                     }
                     val restarted = opMutex.withLock {
                         if (!stillCurrent()) return@withLock null
-                        if (manualRestartUsed || !restartXray()) {
+                        if (manual.httpRestartUsed || !restartXray()) {
                             enterBlackhole("manual xray died, restart failed")
                             return@withLock false
                         }
                         true
                     }
                     if (restarted != true) break
-                    manualRestartUsed = true
-                    failStreak = 0
+                    manual.onRestarted(forHttp = true)
                     continue
                 }
 
@@ -1950,6 +2019,7 @@ class MyVpnService : VpnService() {
                 if (!isUnderlyingNetworkAvailable()) {
                     Log.d(TAG, "No underlying network (Doze?) — skipping health check")
                     failStreak = 0
+                    manual.clearStreaks()
                     continue
                 }
 
@@ -1960,10 +2030,14 @@ class MyVpnService : VpnService() {
                 // (unless a handover just happened: connections dying on the old network log errors).
                 val xrayErrorsHigh = xrayManager.errorRate > 10 && !handover.unsettledSince(tickStart, tickStart)
 
-                // The apps' own path (DNS via 172.19.0.2:53 → dns-out, TLS to the answer). Cheap
-                // (one DNS query + one handshake), every tick. Our other probes hand the exit a
-                // DOMAIN and would stay green while every app fails on DNS.
-                val appPath = if (xrayErrorsHigh) null else runAppPathCheckSettled()
+                // The apps' own path (DNS via 172.19.0.2:53 → dns-out, TLS to the answer). Our
+                // other probes hand the exit a DOMAIN and would stay green while every app fails
+                // on DNS. Every tick only while the route is unverified / failing; once OK every
+                // ~5 min ([AppPathCadence]); backed off once a failure is acknowledged.
+                val appPathDue = !xrayErrorsHigh &&
+                    cadence.isDue(nowMs(), appPathTracker.health, appPathTracker.failStreak)
+                val appPath = if (appPathDue) runAppPathCheckSettled() else null
+                if (appPath != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(appPath.result))
                 val appPathFailed = appPath != null && appPathTracker.record(appPath.result)
                 if (!stillCurrent()) break
                 if (appPath != null) _appPathHealth.value = appPathTracker.health
@@ -1971,40 +2045,54 @@ class MyVpnService : VpnService() {
                 if (balancerMode) {
                     // ── STICKY balancer health (pin orchestrator) ──
                     // Re-evaluate only every ~5 min. The route is PINNED (xray api bo), so it never
-                    // drifts on ping jitter. The only signal is real Telegram reachability: pinned
-                    // route loads Telegram within ~18s → stay. On failure we ask the balancer for a
-                    // new best-alive pick and move the override to it — seamless, NO Xray restart.
-                    // A failed app-path check (apps' DNS / TLS) is a failure signal of its own and
-                    // is acted on at once, not only on the ~5 min Telegram cadence.
+                    // drifts on ping jitter. The tunnel signal is real Telegram reachability: pinned
+                    // route loads Telegram → stay. On failure we ask the balancer for a new
+                    // best-alive pick and move the override to it — seamless, NO Xray restart.
+                    // A failed app-path check (apps' DNS / TLS) is acted on at once, but as its
+                    // own episode ([AutoAppPathEpisode]): if it fails on several servers while
+                    // Telegram works, it isn't the servers' fault → hold, back off, blame nobody.
                     val now = System.currentTimeMillis()
                     if (!xrayErrorsHigh && !appPathFailed && now - lastTgProbeAt < BALANCER_PROBE_INTERVAL_MS) continue
                     lastTgProbeAt = now
 
                     var appPathBad = appPathFailed
-                    var ok = !xrayErrorsHigh && !appPathBad &&
-                        withContext(Dispatchers.IO) { isTelegramReachableViaSocks(currentSocksPort) }
-                    if (!ok && !xrayErrorsHigh) {
-                        // One immediate confirm re-probe so a single transient blip doesn't churn.
-                        if (appPathBad) {
-                            delay(1_500L)
-                            val again = runAppPathCheckSettled()
-                            appPathBad = again != null && appPathTracker.record(again.result)
-                            if (again != null && stillCurrent()) _appPathHealth.value = appPathTracker.health
-                        }
-                        ok = !appPathBad && withContext(Dispatchers.IO) { isTelegramReachableViaSocks(currentSocksPort) }
+                    var appPathPassed = appPath?.result == AppPathResult.OK
+                    if (appPathBad && !autoEpisode.holding) {
+                        // One immediate confirm re-check so a single transient blip doesn't churn.
+                        delay(1_500L)
+                        val again = runAppPathCheckSettled()
+                        if (again != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(again.result))
+                        appPathBad = again != null && appPathTracker.record(again.result)
+                        appPathPassed = again?.result == AppPathResult.OK
+                        if (again != null && stillCurrent()) _appPathHealth.value = appPathTracker.health
+                    }
+                    // The tunnel itself (also run when the apps' path failed: it tells a server
+                    // problem from an apps-only one). One confirm re-probe against blips.
+                    var tunnelOk = !xrayErrorsHigh && withContext(Dispatchers.IO) { isTelegramReachableViaSocks(currentSocksPort) }
+                    if (!tunnelOk && !xrayErrorsHigh) {
+                        tunnelOk = withContext(Dispatchers.IO) { isTelegramReachableViaSocks(currentSocksPort) }
                     }
                     if (!stillCurrent()) break
-                    if (!ok && handover.unsettledSince(tickStart, nowMs())) {
+                    if ((!tunnelOk || appPathBad) && handover.unsettledSince(tickStart, nowMs())) {
                         Log.i(TAG, "Balancer: check failed around a network handover — not counted")
                         lastTgProbeAt = 0L   // probe again on the next tick
                         continue
                     }
 
-                    if (ok) {
+                    if (tunnelOk && !appPathBad) {
                         failStreak = 0   // pinned route works → stay (sticky)
-                        appPathFailedTags.clear()
-                        // Refresh the pinned server's 24h "verified working" stamp.
-                        tagToServerId(pinnedTag)?.let { safeDb("markVerified") { configRepository.markVerified(it) } }
+                        if (appPathPassed) {
+                            // Another server passes → the earlier pins of the episode were at fault.
+                            for (tag in autoEpisode.onRouteOk(pinnedTag)) {
+                                tagToServerId(tag)?.let { safeDb("markFailed") { configRepository.markFailed(it) } }
+                            }
+                            holdLogged = false
+                        }
+                        // Refresh the pinned server's 24h "verified working" stamp (not while the
+                        // apps' path is known to fail on it).
+                        if (appPathTracker.health != AppPathHealth.NO_INTERNET) {
+                            tagToServerId(pinnedTag)?.let { safeDb("markVerified") { configRepository.markVerified(it) } }
+                        }
                         if (pinnedTag == null) {
                             // lost pin → re-establish
                             opMutex.withLock {
@@ -2013,24 +2101,69 @@ class MyVpnService : VpnService() {
                                 }
                             }
                         }
+                    } else if (tunnelOk) {
+                        // ── Only the apps' path fails; Telegram works through the same pin ──
+                        failStreak = 0
+                        var repinned: String? = null
+                        if (autoEpisode.onAppPathOnlyFailure(pinnedTag) == AutoAppPathEpisode.Action.REPIN) {
+                            // Not marked failed yet: only another server passing proves it's this one.
+                            repinned = opMutex.withLock {
+                                if (!stillCurrent()) return@withLock null
+                                val target = nextAlternativeTag(autoEpisode.failedTags)
+                                if (target != null && pinBalancer(target)) {
+                                    pinnedTag = target
+                                    connectedServerForTag(target)?.let { _connectedServer.value = it }
+                                    beginAppPathVerification(checkOnWatchdogStart = false)   // confirmed right below
+                                    target
+                                } else {
+                                    null
+                                }
+                            }
+                            if (!stillCurrent()) break
+                            if (repinned == null) autoEpisode.hold()
+                        }
+                        if (repinned != null) {
+                            Log.i(TAG, "App path failed (Telegram OK) — re-pinned to $repinned, confirming…")
+                            delay(2_000L)
+                            val confirmStart = nowMs()
+                            val ap = runAppPathCheckSettled()
+                            if (ap != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(ap.result))
+                            val apBad = ap != null && appPathTracker.record(ap.result)
+                            if (stillCurrent()) _appPathHealth.value = if (ap == null) AppPathHealth.UNKNOWN else appPathTracker.health
+                            when {
+                                ap?.result == AppPathResult.OK -> {
+                                    for (tag in autoEpisode.onRouteOk(repinned)) {
+                                        tagToServerId(tag)?.let { safeDb("markFailed") { configRepository.markFailed(it) } }
+                                    }
+                                    tagToServerId(repinned)?.let { safeDb("markVerified") { configRepository.markVerified(it) } }
+                                    Log.i(TAG, "Balancer re-pin to $repinned: apps' path works")
+                                }
+                                apBad && handover.unsettledSince(confirmStart, nowMs()) ->
+                                    Log.i(TAG, "Balancer re-pin to $repinned: confirm overlapped a network handover — not counted")
+                                // Still failing: the next (fast) tick counts it for the episode.
+                                else -> Log.w(TAG, "Balancer re-pin to $repinned: apps' path still failing")
+                            }
+                        } else if (autoEpisode.holding) {
+                            cadence.enterBackoff()
+                            if (!holdLogged) {
+                                holdLogged = true
+                                Log.w(TAG, "App path fails on ${autoEpisode.failedTags.size} servers while Telegram works — " +
+                                    "not the servers' fault: keeping the pin, warning shown, re-checking with back-off")
+                            }
+                        }
                     } else {
-                        if (!appPathBad) appPathFailedTags.clear()
+                        // ── The tunnel itself failed (Telegram unreachable / Xray errors) ──
+                        autoEpisode.reset()
+                        holdLogged = false
                         failStreak++
                         Log.w(TAG, "Balancer: pinned route failed #$failStreak (appPath=${if (appPathBad) "FAIL" else "ok/n.a."}, " +
                             "xrayErrors=${xrayManager.errorRate})")
                         // The pinned route actually failed → drop it from the 24h working pool.
                         tagToServerId(pinnedTag)?.let { safeDb("markFailed") { configRepository.markFailed(it) } }
-                        // Seamless re-pin: balancer's `Selects` excludes the just-died server. The
-                        // observatory can't see an apps-only (DNS) failure, so then it may still
-                        // select the current pin → take the next pool entry instead.
+                        // Seamless re-pin: balancer's `Selects` excludes the just-died server.
                         val repinned: String? = opMutex.withLock {
                             if (!stillCurrent()) return@withLock null
-                            val target = if (appPathBad) {
-                                pinnedTag?.let { appPathFailedTags.add(it) }
-                                nextAlternativeTag(appPathFailedTags)
-                            } else {
-                                balancerInfo().second?.takeIf { it != pinnedTag }
-                            }
+                            val target = balancerInfo().second?.takeIf { it != pinnedTag }
                             if (target != null && pinBalancer(target)) {
                                 pinnedTag = target
                                 connectedServerForTag(target)?.let { _connectedServer.value = it }
@@ -2043,21 +2176,23 @@ class MyVpnService : VpnService() {
                         if (!stillCurrent()) break
                         if (repinned != null) {
                             Log.i(TAG, "Balancer re-pinned to $repinned — confirming…")
-                            // CONFIRM the new pin actually reaches Telegram (and the apps' path)
-                            // before trusting it (probes run outside the lock). Only a confirmed
-                            // route enters the 24h pool.
+                            // CONFIRM the new pin actually reaches Telegram before trusting it
+                            // (probes run outside the lock). Only a confirmed route enters the
+                            // 24h pool; an apps'-path failure on it is the episode's business.
                             delay(2_000L)
                             val confirmStart = nowMs()
                             val ap = runAppPathCheckSettled()
-                            val apBad = ap != null && appPathTracker.record(ap.result)
+                            if (ap != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(ap.result))
+                            if (ap != null) appPathTracker.record(ap.result)
                             if (stillCurrent()) _appPathHealth.value = if (ap == null) AppPathHealth.UNKNOWN else appPathTracker.health
-                            val confirmed = !apBad &&
-                                withContext(Dispatchers.IO) { isTelegramReachableViaSocks(currentSocksPort) }
+                            val confirmed = withContext(Dispatchers.IO) { isTelegramReachableViaSocks(currentSocksPort) }
                             val sid = tagToServerId(repinned)
                             if (!confirmed && handover.unsettledSince(confirmStart, nowMs())) {
                                 Log.i(TAG, "Balancer re-pin to $repinned: confirm overlapped a network handover — not counted")
                             } else if (confirmed) {
-                                sid?.let { safeDb("markVerified") { configRepository.markVerified(it) } }
+                                if (ap?.result != AppPathResult.DNS_FAIL && ap?.result != AppPathResult.TCP_FAIL) {
+                                    sid?.let { safeDb("markVerified") { configRepository.markVerified(it) } }
+                                }
                                 Log.i(TAG, "Balancer re-pin to $repinned confirmed working")
                                 failStreak = 0
                             } else {
@@ -2065,9 +2200,13 @@ class MyVpnService : VpnService() {
                                 Log.w(TAG, "Balancer re-pin to $repinned still unreachable — will retry/rebuild")
                                 // leave failStreak growing → escalates to rebuild below on next cycles
                             }
+                        } else if (failStreak >= 3 && !rebuildGate.tryAcquire(nowMs())) {
+                            Log.w(TAG, "Balancer: no alive pick, but rebuilt less than " +
+                                "${BALANCER_REBUILD_MIN_INTERVAL_MS / 60_000} min ago — waiting")
                         } else if (failStreak >= 3) {
                             // No alternative alive pick for ~minutes → whole pool likely bad → re-fetch,
                             // then warm-up-pin onto a confirmed-alive server (avoid cold-start blind routing).
+                            // Only ever on TUNNEL evidence, never on the apps' path alone.
                             Log.w(TAG, "Balancer: no alive pick — full rebuild (re-fetch)")
                             val rebuilt = opMutex.withLock {
                                 if (!stillCurrent()) return@withLock null
@@ -2084,7 +2223,6 @@ class MyVpnService : VpnService() {
                             }
                             if (rebuilt != true) break
                             failStreak = 0
-                            appPathFailedTags.clear()
                         }
                         lastTgProbeAt = System.currentTimeMillis()
                     }
@@ -2101,26 +2239,35 @@ class MyVpnService : VpnService() {
                         Log.i(TAG, "Health check failed around a network handover — not counted")
                         continue
                     }
-
-                    if (!internetOk || appPathFailed) {
-                        failStreak++
-                        Log.w(TAG, "Health check failed #$failStreak (http=${if (internetOk) "ok" else "FAIL"}, " +
-                            "appPath=${appPath?.result ?: "n/a"}, xrayErrors=${xrayManager.errorRate})")
-                        if (failStreak >= 2) {
-                            if (manualRestartUsed && internetOk) {
-                                // Only the apps' path (DNS / TLS to the answer) fails, even after a
-                                // restart. Blocking everything wouldn't help: keep the session and
-                                // the "no internet through this server" warning — the user decides
-                                // (another server / Auto). Re-checked every tick; a pass clears it.
-                                if (!appPathOnlyNoted) {
-                                    appPathOnlyNoted = true
-                                    Log.w(TAG, "Manual server: apps' path still failing after restart — warning shown, session kept")
-                                    safeDb("failure stats") {
-                                        configRepository.getSelectedServer()?.let { configRepository.markFailed(it.id) }
-                                    }
-                                }
-                                continue
+                    val appPathVerdict: Boolean? = when {
+                        appPathFailed -> true
+                        appPath?.result == AppPathResult.OK -> false
+                        else -> null
+                    }
+                    val action = manual.onTick(internetOk, appPathVerdict)
+                    if (action != ManualHealthTracker.Action.HEALTHY && action != ManualHealthTracker.Action.NO_VERDICT &&
+                        action != ManualHealthTracker.Action.APP_PATH_WARNED
+                    ) {
+                        Log.w(TAG, "Health check: $action (http=${if (internetOk) "ok" else "FAIL"} #${manual.httpFailStreak}, " +
+                            "appPath=${appPath?.result ?: "n/a"} #${manual.appPathFailStreak}, xrayErrors=${xrayManager.errorRate})")
+                    }
+                    when (action) {
+                        ManualHealthTracker.Action.FAILING,
+                        ManualHealthTracker.Action.NO_VERDICT,
+                        ManualHealthTracker.Action.APP_PATH_WARNED -> Unit
+                        ManualHealthTracker.Action.APP_PATH_WARN -> {
+                            // Only the apps' path (DNS / TLS to the answer) fails, even after a
+                            // restart. Blocking everything wouldn't help: keep the session and
+                            // the "no internet through this server" warning — the user decides
+                            // (another server / Auto). Re-checked with back-off; a pass clears it.
+                            Log.w(TAG, "Manual server: apps' path still failing after restart — warning shown, session kept")
+                            cadence.enterBackoff()
+                            safeDb("failure stats") {
+                                configRepository.getSelectedServer()?.let { configRepository.markFailed(it.id) }
                             }
+                        }
+                        ManualHealthTracker.Action.KILL_SWITCH,
+                        ManualHealthTracker.Action.RESTART_HTTP -> {
                             // Stats only — the user's pin is NOT changed.
                             safeDb("failure stats") {
                                 configRepository.getSelectedServer()?.let {
@@ -2129,32 +2276,33 @@ class MyVpnService : VpnService() {
                                     configRepository.markFailed(it.id)   // drop from 24h working pool
                                 }
                             }
-                            if (manualRestartUsed) {
+                            if (action == ManualHealthTracker.Action.KILL_SWITCH) {
                                 Log.w(TAG, "Manual server still unreachable after restart — kill-switch")
                                 opMutex.withLock {
                                     if (stillCurrent()) enterBlackhole("manual server unreachable")
                                 }
                                 break
                             }
-                            Log.w(TAG, "2 consecutive failures — restarting the pinned server once")
-                            val restarted = opMutex.withLock {
-                                if (!stillCurrent()) return@withLock null
-                                if (!restartXray()) {
-                                    enterBlackhole("manual xray restart failed")
-                                    return@withLock false
-                                }
-                                true
-                            }
-                            if (restarted != true) break
-                            manualRestartUsed = true
-                            failStreak = 0
                         }
+                        ManualHealthTracker.Action.RESTART_APP_PATH,
+                        ManualHealthTracker.Action.HEALTHY -> Unit
+                    }
+                    if (action == ManualHealthTracker.Action.RESTART_HTTP || action == ManualHealthTracker.Action.RESTART_APP_PATH) {
+                        Log.w(TAG, "2 consecutive failures — restarting the pinned server once")
+                        val restarted = opMutex.withLock {
+                            if (!stillCurrent()) return@withLock null
+                            if (!restartXray()) {
+                                enterBlackhole("manual xray restart failed")
+                                return@withLock false
+                            }
+                            true
+                        }
+                        if (restarted != true) break
+                        manual.onRestarted(forHttp = action == ManualHealthTracker.Action.RESTART_HTTP)
                         continue
                     }
+                    if (action != ManualHealthTracker.Action.HEALTHY) continue
 
-                    failStreak = 0
-                    manualRestartUsed = false
-                    appPathOnlyNoted = false
                     safeDb("selected server") { configRepository.getSelectedServer() }?.let { server ->
                         // Mark as verified + reset consecutive failures on first success
                         if (!successRecorded) {
@@ -3245,6 +3393,7 @@ class MyVpnService : VpnService() {
         _activeMode.value = null
         _appPathHealth.value = AppPathHealth.UNKNOWN
         verifyAppPathOnWatchdogStart = false
+        connectAppPathFailedTags = emptySet()
         _switching.value = false
     }
 
@@ -3269,6 +3418,7 @@ class MyVpnService : VpnService() {
         _activeMode.value = null
         _appPathHealth.value = AppPathHealth.UNKNOWN
         verifyAppPathOnWatchdogStart = false
+        connectAppPathFailedTags = emptySet()
         _switching.value = false
         // _openFluxStatus is kept: a refusal stop ends in stopSelf → onDestroy, and the UI still
         // has to explain why. The next connect clears it.
