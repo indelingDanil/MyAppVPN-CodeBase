@@ -100,6 +100,8 @@ class MyVpnService : VpnService() {
         // Connect-time app-path checks (holding opMutex): no new check is started after this long;
         // the session goes CONNECTED with "checking…" and the watchdog finishes the job.
         private const val CONNECT_CHECK_BUDGET_MS = 12_000L
+        private const val OWNER_CHECK_PREFS = "owner_check"
+        private const val KEY_OWNER_LOOKUP_BROKEN_FP = "lookup_broken_fingerprint"
         // Network handover during connect: how long the connect waits for the debounce / rate
         // limit before restarting Xray, how often a check may be cut short by a handover before
         // the connect goes on unverified, and the longest pause for the new network to settle.
@@ -1288,6 +1290,7 @@ class MyVpnService : VpnService() {
         // (prevents the XRay→TUN routing loop just like the disallow does in EXCLUDE mode).
         val includeSelection = selectedApps.filter { it != packageName }
         var allowedCount = 0
+        var excludedCount = 0   // other apps disallowed (EXCLUDE list / RU bypass)
         if (splitEnabled && splitMode == AppPreferences.SPLIT_MODE_INCLUDE && includeSelection.isNotEmpty()) {
             includeSelection.forEach { pkg ->
                 try {
@@ -1321,7 +1324,6 @@ class MyVpnService : VpnService() {
 
             // EXCLUDE mode: user-selected apps bypass VPN
             if (splitEnabled && splitMode != AppPreferences.SPLIT_MODE_INCLUDE && selectedApps.isNotEmpty()) {
-                var excludedCount = 0
                 selectedApps.forEach { pkg ->
                     if (pkg == packageName) return@forEach
                     try {
@@ -1340,7 +1342,15 @@ class MyVpnService : VpnService() {
         val ownerAllowedAppIds = if (allowedCount > 0) {
             OwnerUidServer.appIdsForPackages(packageManager, includeSelection)
         } else null
-        restartOwnerUidServer(ownerAllowedAppIds)
+        // Only a session where no other app is outside the VPN may conclude "lookup broken"
+        // from its own traffic (M3: excluded apps probing tun0 also get INVALID_UID).
+        restartOwnerUidServer(
+            ownerAllowedAppIds,
+            degradeFromTraffic = OwnerCheckPolicy.mayDegradeFromTraffic(
+                appsOutsideVpn = allowedCount > 0 || excludedCount > 0,
+                ruBypass = ruBypass,
+            ),
+        )
         return fd
     }
 
@@ -1349,7 +1359,7 @@ class MyVpnService : VpnService() {
      * VPN binding to tun0 must not reach the exit). Fail-open: if the socket can't be bound,
      * tun2socks simply runs without -owner-socket.
      */
-    private fun restartOwnerUidServer(allowedAppIds: Set<Int>?) {
+    private fun restartOwnerUidServer(allowedAppIds: Set<Int>?, degradeFromTraffic: Boolean) {
         ownerUidServer?.stop()
         if (!OwnerCheckPolicy.isOwnerCheckEnabled(Build.VERSION.SDK_INT)) {
             // Android 10: getConnectionOwnerUid returns INVALID_UID for legit sockets on some
@@ -1361,15 +1371,43 @@ class MyVpnService : VpnService() {
             return
         }
         liveOwnerOffReason = null
-        val server = OwnerUidServer(this, allowedAppIds)
+        val knownBroken = ownerLookupKnownBroken()
+        val server = OwnerUidServer(
+            this, allowedAppIds,
+            degradeFromTraffic = degradeFromTraffic,
+            knownBroken = knownBroken,
+            onDegradedFromTraffic = ::rememberOwnerLookupBroken,
+        )
         if (server.start()) {
             ownerUidServer = server
             liveOwnerServer = server
-            Log.i(TAG, "Owner check: on (include-list ${allowedAppIds?.size ?: "off"})")
+            Log.i(TAG, "Owner check: on (include-list ${allowedAppIds?.size ?: "off"}, " +
+                "degrade=${if (knownBroken) "known-broken" else if (degradeFromTraffic) "from-traffic" else "never"})")
         } else {
             ownerUidServer = null
             liveOwnerServer = null
             Log.w(TAG, "Owner check: OwnerUidServer failed to start — tun2socks runs without it")
+        }
+    }
+
+    /**
+     * getConnectionOwnerUid proved broken on this device + build (a clean full-tunnel session saw
+     * mostly INVALID_UID). Keyed by Build.FINGERPRINT: an OS update re-tests.
+     */
+    private fun ownerLookupKnownBroken(): Boolean = try {
+        getSharedPreferences(OWNER_CHECK_PREFS, MODE_PRIVATE)
+            .getString(KEY_OWNER_LOOKUP_BROKEN_FP, null) == Build.FINGERPRINT
+    } catch (e: Exception) {
+        false
+    }
+
+    /** Called from an OwnerUidServer thread at most once per session. */
+    private fun rememberOwnerLookupBroken() {
+        try {
+            getSharedPreferences(OWNER_CHECK_PREFS, MODE_PRIVATE).edit()
+                .putString(KEY_OWNER_LOOKUP_BROKEN_FP, Build.FINGERPRINT).apply()
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not remember the owner-lookup verdict: ${e.message}")
         }
     }
 

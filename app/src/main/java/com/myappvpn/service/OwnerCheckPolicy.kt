@@ -24,6 +24,26 @@ object OwnerCheckPolicy {
     const val DEGRADE_MIN_INVALID = 20
     const val DEGRADE_MIN_RATIO_PERCENT = 80
     const val DEGRADE_WINDOW = 200
+
+    /**
+     * Whether this session may conclude from its own traffic that the lookup is broken (M3 of
+     * the 2.4 review). INVALID_UID is also the correct answer for an app OUTSIDE the VPN that
+     * binds to tun0 — the very traffic the check blocks. So the "mostly INVALID_UID" rule only
+     * proves a broken lookup when no installed app other than our own is outside the VPN: no
+     * EXCLUDE list, no INCLUDE list (everything else is outside then) and no RU-apps bypass.
+     *
+     * A sound active self-test does not exist: our own process is excluded from the VPN (so the
+     * lookup must answer INVALID_UID for it — a negative, not a positive control), and we have no
+     * process under a routed UID (isolated processes have no network access).
+     *
+     * If a clean session on this very build (fingerprint) already proved the lookup broken, the
+     * owner check cannot tell anything apart in any configuration: such sessions start degraded
+     * (InvalidUidFallback knownBroken), as before, so the VPN keeps working on those devices.
+     */
+    fun mayDegradeFromTraffic(
+        appsOutsideVpn: Boolean,
+        ruBypass: Boolean,
+    ): Boolean = !appsOutsideVpn && !ruBypass
 }
 
 /**
@@ -40,7 +60,11 @@ object OwnerCheckPolicy {
  *
  * Thread-safe (tun2socks keeps up to 16 query connections).
  */
-class InvalidUidFallback(private val allowedAppIds: Set<Int>? = null) {
+class InvalidUidFallback(
+    private val allowedAppIds: Set<Int>? = null,
+    private val degradeFromTraffic: Boolean = true,
+    knownBroken: Boolean = false,
+) {
 
     sealed class Verdict {
         /** Allow; [uid] is the owner (or INVALID_UID when allowed because the session is degraded). */
@@ -50,7 +74,7 @@ class InvalidUidFallback(private val allowedAppIds: Set<Int>? = null) {
 
     private var lookups = 0
     private var invalid = 0
-    @Volatile var degraded = false
+    @Volatile var degraded = knownBroken
         private set
 
     /** Number of INVALID_UID results allowed because of [degraded]. */
@@ -67,7 +91,7 @@ class InvalidUidFallback(private val allowedAppIds: Set<Int>? = null) {
         var snapInvalid = 0
         val isDegraded: Boolean
         synchronized(this) {
-            if (!degraded && lookups < OwnerCheckPolicy.DEGRADE_WINDOW) {
+            if (degradeFromTraffic && !degraded && lookups < OwnerCheckPolicy.DEGRADE_WINDOW) {
                 lookups++
                 if (uid == OwnerCheckPolicy.INVALID_UID) invalid++
                 if (shouldDegrade(lookups, invalid)) {

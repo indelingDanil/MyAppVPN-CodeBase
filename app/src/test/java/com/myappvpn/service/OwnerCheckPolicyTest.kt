@@ -88,4 +88,39 @@ class OwnerCheckPolicyTest {
         f.decide(invalid)                        // 20/23 = 87 %
         assertTrue(f.degraded)
     }
+
+    // ── M3: excluded apps must not be able to switch the check off ──────────
+
+    @Test
+    fun mayDegradeFromTraffic_onlyWhenNoOtherAppIsOutsideTheVpn() {
+        assertTrue(OwnerCheckPolicy.mayDegradeFromTraffic(appsOutsideVpn = false, ruBypass = false))
+        assertFalse(OwnerCheckPolicy.mayDegradeFromTraffic(appsOutsideVpn = true, ruBypass = false))
+        assertFalse(OwnerCheckPolicy.mayDegradeFromTraffic(appsOutsideVpn = false, ruBypass = true))
+        assertFalse(OwnerCheckPolicy.mayDegradeFromTraffic(appsOutsideVpn = true, ruBypass = true))
+    }
+
+    @Test
+    fun excludedAppsProbingTun0_atSessionStart_neverDegrade() {
+        // RU bypass on, screen off at boot: bank apps' tun0 probes are most of the early lookups.
+        val f = InvalidUidFallback(degradeFromTraffic = false)
+        var degradeCalls = 0
+        repeat(OwnerCheckPolicy.DEGRADE_WINDOW) {
+            assertTrue(f.decide(invalid) { _, _ -> degradeCalls++ } is Verdict.Deny)
+        }
+        assertFalse(f.degraded)
+        assertEquals(0, degradeCalls)
+        assertEquals(0L, f.invalidAllowed)
+    }
+
+    @Test
+    fun knownBrokenDevice_startsDegraded_evenWithExclusions() {
+        val f = InvalidUidFallback(degradeFromTraffic = false, knownBroken = true)
+        assertTrue(f.degraded)
+        var degradeCalls = 0
+        assertEquals(Verdict.Allow(invalid), f.decide(invalid) { _, _ -> degradeCalls++ })
+        assertEquals("not re-reported as a traffic verdict", 0, degradeCalls)
+        // The include list still applies.
+        val g = InvalidUidFallback(allowedAppIds = setOf(10_001), degradeFromTraffic = false, knownBroken = true)
+        assertTrue(g.decide(10_002) is Verdict.Deny)
+    }
 }

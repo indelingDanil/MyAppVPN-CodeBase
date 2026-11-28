@@ -47,11 +47,18 @@ import java.util.concurrent.atomic.AtomicLong
  * Self-healing: if INVALID_UID dominates the first lookups of the session (the lookup itself is
  * broken on this device, see [InvalidUidFallback]), INVALID_UID is answered "-2" (allow) for the
  * rest of the session ([ownerCheckDegraded]); the include list still applies.
+ * Only when no other app is outside the VPN (degradeFromTraffic, see
+ * [OwnerCheckPolicy.mayDegradeFromTraffic]); a device already proved broken starts degraded
+ * (knownBroken).
  */
 class OwnerUidServer(
     context: Context,
     private val allowedAppIds: Set<Int>? = null,
     private val allowOnUnsupported: Boolean = true,
+    degradeFromTraffic: Boolean = true,
+    knownBroken: Boolean = false,
+    /** Called once when this session concludes from its traffic that the lookup is broken. */
+    private val onDegradedFromTraffic: () -> Unit = {},
 ) {
     companion object {
         private const val TAG = "OwnerUidServer"
@@ -100,7 +107,7 @@ class OwnerUidServer(
     @Volatile var lastDenied: String? = null
         private set
 
-    private val fallback = InvalidUidFallback(allowedAppIds)
+    private val fallback = InvalidUidFallback(allowedAppIds, degradeFromTraffic, knownBroken)
 
     /** True once the session switched to allowing INVALID_UID (lookup deemed broken). */
     val ownerCheckDegraded: Boolean get() = fallback.degraded
@@ -217,6 +224,7 @@ class OwnerUidServer(
             Log.w(TAG, "owner check degraded: $invalid of $lookups lookups returned INVALID_UID — " +
                 "getConnectionOwnerUid looks broken on this device (api=${Build.VERSION.SDK_INT}); " +
                 "allowing INVALID_UID for the rest of the session")
+            onDegradedFromTraffic()
         }
         return when (verdict) {
             is InvalidUidFallback.Verdict.Deny -> deny(line, verdict.reason)
