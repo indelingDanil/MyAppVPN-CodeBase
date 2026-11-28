@@ -37,8 +37,9 @@ object DnsPresets {
 
     /**
      * Used when the user list is empty / everything is disabled. IP-based DoH only (no bootstrap).
-     * [com.myappvpn.util.DnsConfigInjector] races them in parallel and appends the plain-UDP
-     * fallback ([com.myappvpn.util.DnsConfigInjector.PLAIN_FALLBACK_SERVERS]) after them.
+     * [com.myappvpn.util.DnsConfigInjector] races them together with the plain-UDP fallback
+     * ([com.myappvpn.util.DnsConfigInjector.PLAIN_FALLBACK_SERVERS]) in ONE parallel group, so
+     * keep these non-filtering public resolvers (a filtering one would be bypassed by the race).
      */
     val DEFAULT_SERVERS: List<String> = listOf(
         "https://1.1.1.1/dns-query",

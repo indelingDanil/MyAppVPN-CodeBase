@@ -17,8 +17,9 @@ import org.json.JSONObject
  *  1. Replaces root `dns` with
  *     `{servers, hosts?, queryStrategy, enableParallelQuery, serveStale, serveExpiredTTL, tag:"dns-internal"}`
  *     (option names checked against Xray v26.11.9 infra/conf/dns.go):
- *     - every server becomes an object with `timeoutMs` [SERVER_TIMEOUT_MS] (Xray's default is
- *       4000 ms per server, and serial mode waited for each dead DoH in turn);
+ *     - every server becomes an object with `timeoutMs` [SERVER_TIMEOUT_MS] ([MERGED_TIMEOUT_MS]
+ *       in the merged default group, see 2; Xray's default is 4000 ms per server, and serial mode
+ *       waited for each dead DoH in turn);
  *     - `enableParallelQuery`: ALL servers are queried at once (app/dns/dns.go asyncQueryAll);
  *       adjacent servers with the same policy (clientIp/skipFallback/queryStrategy/tag/domains/
  *       expected/unexpected IPs — none of which the user list sets) form one group; the first
@@ -29,14 +30,28 @@ import org.json.JSONObject
  *       resolver path hiccups (server switch, DoH stall);
  *     - `disableFallback` / `disableFallbackIfMatch` stay false (omitted): there are no `domains`
  *       rules, so true would leave only the first server for every query.
- *  2. Plain-DNS fallback: if every server is DoH (the default list, or a user list made only of
- *     `https://` entries) and the exit carries UDP, [PLAIN_FALLBACK_SERVERS] are appended as the
- *     last group. They carry an explicit `tag:"dns-internal"` (the same effective tag) only to get
- *     a different policy id → their own parallel group: DoH answers always win, plain answers are
- *     used only when every DoH failed (DoH blocked/throttled at the exit). Like DoH, the queries
- *     go through the proxy (dns-internal rule below) — the ISP sees nothing, the exit sees what
- *     it already sees (destinations). NOT added when the user list already contains plain
- *     UDP/TCP servers (the user chose their resolvers) or in the OpenFlux chain (TCP CONNECT only).
+ *  2. Plain-DNS fallback: if every server is DoH and the exit carries UDP,
+ *     [PLAIN_FALLBACK_SERVERS] are appended. Xray groups adjacent servers by a policy key of
+ *     clientIp|skipFallback|queryStrategy|tag|domains|expectedIPs|expectIPs|unexpectedIPs
+ *     (infra/conf/dns.go buildPolicyID; timeoutMs is not part of it). Two shapes:
+ *     - built-in default list (every entry is one of [DnsPresets.DEFAULT_SERVERS]): DoH and plain
+ *       servers share ONE policy (no per-server tag, the same [BOGUS_ANSWER_IPS] `unexpectedIPs`)
+ *       → one parallel group, the first valid answer wins. On free exits DoH often stalls while
+ *       plain UDP answers in one RTT; the former separate fallback group made every new lookup
+ *       wait for the DoH timeout (~2 s). Per-server timeout [MERGED_TIMEOUT_MS]: it no longer
+ *       gates the fallback, it only bounds a slow DoH (cold TLS via a slow exit) and the all-dead
+ *       case. `unexpectedIPs` drops sinkhole/loopback answers (0.0.0.0/8, 127/8, ::, ::1): such a
+ *       server counts as "empty" and the race goes on. Private ranges are NOT filtered
+ *       (plex.direct, nip.io etc. legitimately resolve to them).
+ *     - the user's own DoH-only list: the fallback keeps an explicit `tag:"dns-internal"` (same
+ *       effective tag) only to get a different policy id → its own LAST group, used only when
+ *       every DoH failed. The user picked those resolvers (maybe filtering ones like AdGuard);
+ *       a racing 8.8.8.8 would silently bypass that choice.
+ *     Privacy (T6): like DoH, the plain queries go through the proxy (dns-internal rule below),
+ *     so the ISP / RU DPI sees nothing; the exit sees the query names in clear, but it already
+ *     sees every destination (and SNI). Racing them with DoH changes how often they are used,
+ *     not who can see them. NOT added when the user list already contains plain UDP/TCP servers
+ *     (the user chose their resolvers) or in the OpenFlux chain (TCP CONNECT only).
  *  3. Inserts as the FIRST routing rule `{type:field, inboundTag:["dns-internal"], outboundTag:<vless>}`
  *     (single mode) or `{…, balancerTag:<balancer>}` (balancer mode — detected by a non-empty
  *     `routing.balancers`). Without it, the resolver's own plain UDP/TCP queries to :53 would match
@@ -55,6 +70,18 @@ object DnsConfigInjector {
 
     /** Per-server query timeout, ms (Xray default 4000). */
     const val SERVER_TIMEOUT_MS = 2000
+
+    /**
+     * Per-server timeout in the merged default group (DoH + plain race together, so it no longer
+     * delays the fallback; a cold DoH through a slow exit gets a bit more room).
+     */
+    const val MERGED_TIMEOUT_MS = 3000
+
+    /**
+     * `unexpectedIPs` of the merged default group: sinkhole / loopback answers are never a real
+     * destination. Identical on every server of the group (it is part of Xray's policy key).
+     */
+    val BOGUS_ANSWER_IPS: List<String> = listOf("0.0.0.0/8", "127.0.0.0/8", "::/128", "::1/128")
 
     /** How long (s) after expiry a cached record may still be served (with a background refresh). */
     const val SERVE_EXPIRED_TTL = 86400
@@ -105,20 +132,22 @@ object DnsConfigInjector {
         // 1. dns block
         val entries = servers.mapNotNull { serverObject(it) }
             .ifEmpty { DnsPresets.DEFAULT_SERVERS.mapNotNull { serverObject(it) } }
+        // 2. plain-DNS fallback: one group with the built-in DoH, own last group after a user DoH list
+        val udpCapable = balancerTag != null || !isTcpOnlyChain(root, proxyTag)
+        val withFallback = udpCapable && entries.all { isDoh(it) }
+        val merged = withFallback && entries.all { isBuiltInDefault(it) }
         val serverArr = JSONArray()
         entries.forEach { o ->
-            if (!o.has("timeoutMs")) o.put("timeoutMs", SERVER_TIMEOUT_MS)
+            if (merged) mergedPolicy(o)
+            else if (!o.has("timeoutMs")) o.put("timeoutMs", SERVER_TIMEOUT_MS)
             serverArr.put(o)
         }
-        // 2. plain-DNS fallback: its own parallel group, after every DoH
-        val udpCapable = balancerTag != null || !isTcpOnlyChain(root, proxyTag)
-        if (udpCapable && entries.all { isDoh(it) }) {
+        if (withFallback) {
             PLAIN_FALLBACK_SERVERS.forEach { ip ->
-                serverArr.put(JSONObject().apply {
-                    put("address", ip)
-                    put("timeoutMs", SERVER_TIMEOUT_MS)
-                    put("tag", DNS_TAG)
-                })
+                val o = JSONObject().put("address", ip)
+                if (merged) mergedPolicy(o)
+                else o.put("timeoutMs", SERVER_TIMEOUT_MS).put("tag", DNS_TAG)
+                serverArr.put(o)
             }
         }
 
@@ -205,6 +234,16 @@ object DnsConfigInjector {
         is JSONObject -> JSONObject(s.toString())
         is String -> if (s.isBlank()) null else JSONObject().put("address", s.trim())
         else -> null
+    }
+
+    private fun isBuiltInDefault(o: JSONObject): Boolean =
+        !o.has("port") && o.optString("address").trim() in DnsPresets.DEFAULT_SERVERS
+
+    /** Same policy on every server of the merged group: no `tag`, same `unexpectedIPs`; timeout set. */
+    private fun mergedPolicy(o: JSONObject) {
+        o.remove("tag")
+        o.put("timeoutMs", MERGED_TIMEOUT_MS)
+        o.put("unexpectedIPs", JSONArray(BOGUS_ANSWER_IPS))
     }
 
     private fun isDoh(o: JSONObject): Boolean =

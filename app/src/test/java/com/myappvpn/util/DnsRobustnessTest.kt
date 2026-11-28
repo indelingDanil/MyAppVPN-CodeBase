@@ -35,8 +35,21 @@ class DnsRobustnessTest {
 
     private val defaultAddresses = DnsPresets.DEFAULT_SERVERS + DnsConfigInjector.PLAIN_FALLBACK_SERVERS
 
+    /**
+     * Every server has the same Xray policy key (infra/conf/dns.go buildPolicyID: clientIp,
+     * skipFallback, queryStrategy, tag, domains, expectedIPs, expectIPs, unexpectedIPs) → one group.
+     */
+    private fun assertMergedGroup(s: List<JSONObject>) {
+        val policyKeys = listOf("clientIp", "skipFallback", "queryStrategy", "tag", "domains", "expectedIPs", "expectIPs")
+        s.forEach { o ->
+            policyKeys.forEach { k -> assertFalse("$k on ${o.getString("address")}", o.has(k)) }
+            assertEquals(DnsConfigInjector.BOGUS_ANSWER_IPS, strings(o.getJSONArray("unexpectedIPs")))
+            assertEquals(3000, o.getInt("timeoutMs"))
+        }
+    }
+
     @Test
-    fun defaultList_hasThreeIpDoh_plusPlainFallbackGroup() {
+    fun defaultList_hasThreeIpDoh_plusPlainFallback_inOneGroup() {
         assertEquals(
             listOf("https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query", "https://9.9.9.9/dns-query"),
             DnsPresets.DEFAULT_SERVERS,
@@ -45,10 +58,8 @@ class DnsRobustnessTest {
         val dns = root.getJSONObject("dns")
         val s = servers(root)
         assertEquals(defaultAddresses, s.map { it.getString("address") })
-        s.forEach { assertEquals(2000, it.getInt("timeoutMs")) }
-        // DoH: no per-server tag (one parallel group); plain fallback: explicit tag = own group.
-        s.take(3).forEach { assertFalse(it.has("tag")); assertFalse(it.has("port")) }
-        s.drop(3).forEach { assertEquals("dns-internal", it.getString("tag")) }
+        assertMergedGroup(s)
+        s.forEach { assertFalse(it.has("port")) }
         assertTrue(dns.getBoolean("enableParallelQuery"))
         assertTrue(dns.getBoolean("serveStale"))
         assertEquals(86400, dns.getInt("serveExpiredTTL"))
@@ -86,6 +97,19 @@ class DnsRobustnessTest {
         )
         assertEquals("UseIP", a.getJSONObject("dns").getString("queryStrategy"))
         assertTrue(a.getJSONObject("dns").getJSONObject("hosts").has("dns.adguard-dns.com"))
+        // User's own DoH (AdGuard = filtering): fallback stays a separate LAST group (explicit tag),
+        // DoH entries untouched (no tag, no unexpectedIPs, 2000 ms).
+        val sa = servers(a)
+        sa.forEach { assertEquals(2000, it.getInt("timeoutMs")); assertFalse(it.has("unexpectedIPs")) }
+        sa.take(2).forEach { assertFalse(it.has("tag")) }
+        sa.drop(2).forEach { assertEquals("dns-internal", it.getString("tag")) }
+
+        // A user list made only of built-in default DoH entries behaves like the default: one group.
+        val subset = JSONObject(DnsConfigInjector.inject(single(),
+            EffectiveDns(listOf(XrayDnsEntry("https://1.1.1.1/dns-query")), emptyMap(), "UseIPv4")))
+        assertEquals(listOf("https://1.1.1.1/dns-query") + DnsConfigInjector.PLAIN_FALLBACK_SERVERS,
+            servers(subset).map { it.getString("address") })
+        assertMergedGroup(servers(subset))
 
         val mixed = EffectiveDns(
             listOf(XrayDnsEntry("https://1.1.1.1/dns-query"), XrayDnsEntry("9.9.9.9"), XrayDnsEntry("94.140.14.14", 5353)),
@@ -112,6 +136,8 @@ class DnsRobustnessTest {
         val none = DnsConfigInjector.restrictToDoh443(EffectiveDns(listOf(XrayDnsEntry("1.1.1.1")), emptyMap(), "UseIPv4"))
         val root2 = JSONObject(DnsConfigInjector.inject(openFlux(), none))
         assertEquals(DnsPresets.DEFAULT_SERVERS, servers(root2).map { it.getString("address") })
+        // No race with plain servers there → plain DoH entries, the usual 2000 ms, no filter.
+        servers(root2).forEach { assertEquals(2000, it.getInt("timeoutMs")); assertFalse(it.has("unexpectedIPs")) }
     }
 
     @Test
@@ -146,6 +172,8 @@ class DnsRobustnessTest {
         val once = DnsConfigInjector.inject(single(), emptyList(), emptyMap(), "UseIPv4")
         val twice = JSONObject(DnsConfigInjector.inject(once, emptyList(), emptyMap(), "UseIPv4"))
         assertEquals(defaultAddresses, servers(twice).map { it.getString("address") })
+        assertMergedGroup(servers(twice))
+        assertMergedGroup(servers(JSONObject(DnsConfigInjector.inject(balancer(), emptyList(), emptyMap(), "UseIPv4"))))
     }
 
     @Test
