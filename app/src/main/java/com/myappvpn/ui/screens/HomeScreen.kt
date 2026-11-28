@@ -343,6 +343,15 @@ fun HomeScreen(
                     }
                 }
 
+                // "Connected but no internet?" → self-test report for the developer.
+                AnimatedVisibility(
+                    visible = vpnState == VpnState.CONNECTED,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    DevReportHomeButton(modifier = Modifier.padding(top = 4.dp))
+                }
+
                 // One quiet row to the "Verified paid subscriptions" screen.
                 OffersLinkCard(
                     onClick = onNavigateToOffers,
@@ -353,6 +362,8 @@ fun HomeScreen(
             }
         }
     }
+
+    DevReportDialogHost()
 }
 
 @Composable

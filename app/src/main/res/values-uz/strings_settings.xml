@@ -176,4 +176,11 @@
     <string name="settings_language_dialog_title">Ilova tili</string>
     <string name="settings_language_system">Tizim boʻyicha</string>
     <string name="settings_language_cancel">Bekor qilish</string>
+    <!-- Developer report (self-test) -->
+    <string name="settings_section_diagnostics">Diagnostika</string>
+    <string name="dev_report_button">Dasturchi uchun hisobot</string>
+    <string name="dev_report_title">Dasturchi uchun hisobot</string>
+    <string name="dev_report_subtitle">~30 soniyalik oʻz-oʻzini tekshirish: nega VPN orqali internet yoʻq. Kalitlar va server manzillarisiz</string>
+    <string name="dev_report_running">Tekshirilmoqda… taxminan 30 soniya</string>
+    <string name="dev_report_home_button">Internet yoʻqmi? Dasturchi uchun hisobot</string>
 </resources>

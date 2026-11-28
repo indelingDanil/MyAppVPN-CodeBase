@@ -80,10 +80,13 @@ class XrayManager(private val context: Context) {
             // Never forward raw xray output to logcat in release — the lines contain the
             // exit server address/port and would leak connection details via adb/bugreport.
             _recentErrorCount.set(0)
+            DiagLogs.xray.add("--- xray started ---")
             proc.inputStream.bufferedReader().let { reader ->
                 Thread {
                     try {
                         reader.forEachLine { line ->
+                            // In-memory tail for the developer report (secrets stripped when shown).
+                            DiagLogs.xray.add(line)
                             val lower = line.lowercase()
                             if (lower.contains("failed to load config") || lower.contains("failed to build")) {
                                 lastStartError = line
@@ -95,6 +98,7 @@ class XrayManager(private val context: Context) {
                             }
                         }
                     } catch (e: Exception) { /* process ended */ }
+                    DiagLogs.xray.add("--- xray output closed ---")
                 }.also { it.isDaemon = true }.start()
             }
 

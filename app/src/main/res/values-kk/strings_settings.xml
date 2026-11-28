@@ -176,4 +176,11 @@
     <string name="settings_language_dialog_title">Қолданба тілі</string>
     <string name="settings_language_system">Жүйелік</string>
     <string name="settings_language_cancel">Бас тарту</string>
+    <!-- Developer report (self-test) -->
+    <string name="settings_section_diagnostics">Диагностика</string>
+    <string name="dev_report_button">Әзірлеушіге есеп</string>
+    <string name="dev_report_title">Әзірлеушіге есеп</string>
+    <string name="dev_report_subtitle">~30 с өзін-өзі тексеру: VPN арқылы интернет неге жоқ. Кілттер мен сервер мекенжайларынсыз</string>
+    <string name="dev_report_running">Тексерілуде… шамамен 30 секунд</string>
+    <string name="dev_report_home_button">Интернет жоқ па? Әзірлеушіге есеп</string>
 </resources>

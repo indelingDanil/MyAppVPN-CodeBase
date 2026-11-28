@@ -183,4 +183,11 @@
     <string name="settings_language_dialog_title">Язык приложения</string>
     <string name="settings_language_system">Как в системе</string>
     <string name="settings_language_cancel">Отмена</string>
+    <!-- Developer report (self-test) -->
+    <string name="settings_section_diagnostics">Диагностика</string>
+    <string name="dev_report_button">Отчёт для разработчика</string>
+    <string name="dev_report_title">Отчёт для разработчика</string>
+    <string name="dev_report_subtitle">Самопроверка за ~30 с: почему нет интернета через VPN. Без ключей и адресов серверов</string>
+    <string name="dev_report_running">Проверяем… около 30 секунд</string>
+    <string name="dev_report_home_button">Нет интернета? Отчёт для разработчика</string>
 </resources>
