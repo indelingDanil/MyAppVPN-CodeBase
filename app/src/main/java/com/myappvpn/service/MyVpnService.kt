@@ -304,6 +304,9 @@ class MyVpnService : VpnService() {
     private var killSwitchEnabled = true
     // "Обход DPI" (TLS ClientHello fragmentation), read once per connect; see prepareConfig.
     @Volatile private var tlsFragmentEnabled = false
+    // "Российские приложения без VPN" → Russian SITES go direct as well (routing rules, see
+    // prepareConfig). Read at connect, updated live by the split-tunnel observer.
+    @Volatile private var ruSitesDirect = false
     private var recoveryJob: Job? = null
 
     // Latest startId seen by onStartCommand. disconnect() stops via stopSelf(lastStartId) (never the
@@ -723,6 +726,7 @@ class MyVpnService : VpnService() {
             killSwitchEnabled = preferences.killSwitchEnabled.first()
             tlsFragmentEnabled = preferences.tlsFragmentEnabled.first()
             if (tlsFragmentEnabled) Log.i(TAG, "DPI bypass: TLS ClientHello fragmentation ON")
+            ruSitesDirect = preferences.ruBypassEnabled.first()
             currentDns = try {
                 dnsRepository.effectiveConfig()
             } catch (e: CancellationException) {
@@ -1022,6 +1026,10 @@ class MyVpnService : VpnService() {
         // DPI bypass: VPN-server outbounds get a ClientHello-fragmenting finalmask.tcp "fragment".
         // Never for OpenFlux (its chain goes to the local bridge); `false` strips it (idempotent).
         XrayConfigBuilder.applyTlsFragment(root, tlsFragmentEnabled && !openFluxMode)
+        // "Российские приложения без VPN": Russian sites/IPs → direct (blocked-in-RU media → proxy
+        // first). Never for OpenFlux: its exit is already in Russia and the chain stays the only
+        // path. Never for the blackhole ([withDns] = false): it has no proxy and no "direct".
+        XrayConfigBuilder.applyRuSitesDirect(root, ruSitesDirect && !openFluxMode && withDns)
         // Hotspot inbounds: only real hotspot clients may use them — connections from the phone
         // itself (its hotspot IP, loopback, or any address outside the hotspot subnet) are
         // blackholed, so apps outside the tunnel can't CONNECT through the no-auth HTTP inbound
@@ -1172,21 +1180,29 @@ class MyVpnService : VpnService() {
                 .collect { dns ->
                     opMutex.withLock {
                         currentDns = dns
-                        if (_vpnState.value != VpnState.CONNECTED || lastXrayConfig.isEmpty()) return@withLock
-                        Log.i(TAG, "DNS settings changed — restarting Xray")
                         // restartXray() re-runs prepareConfig → re-injects the new currentDns.
-                        if (!restartXray()) {
-                            enterBlackhole("xray restart after DNS change failed")
-                            return@withLock
-                        }
-                        publishHotspotInfo()
-                        if (balancerMode) {
-                            pinnedTag = null   // restart drops the balancer override
-                            warmUpPinFast()
-                            connectedServerForTag(pinnedTag)?.let { _connectedServer.value = it }
-                        }
+                        restartXrayForSettingsLocked("DNS")
                     }
                 }
+        }
+    }
+
+    /**
+     * A setting baked into the Xray config changed while connected → restart Xray with the
+     * re-prepared config (no API for hot reload). TUN and tun2socks stay. Caller holds opMutex.
+     */
+    private suspend fun restartXrayForSettingsLocked(what: String) {
+        if (_vpnState.value != VpnState.CONNECTED || lastXrayConfig.isEmpty()) return
+        Log.i(TAG, "$what settings changed — restarting Xray")
+        if (!restartXray()) {
+            enterBlackhole("xray restart after $what change failed")
+            return
+        }
+        publishHotspotInfo()
+        if (balancerMode) {
+            pinnedTag = null   // restart drops the balancer override
+            warmUpPinFast()
+            connectedServerForTag(pinnedTag)?.let { _connectedServer.value = it }
         }
     }
 
@@ -1406,7 +1422,16 @@ class MyVpnService : VpnService() {
                 .drop(1) // skip the initial emission (already applied at connect)
                 // Bulk ops / rapid toggles → rebuild the TUN once after things settle.
                 .debounce(600)
-                .collect { reconnectTun() }
+                .collect { v ->
+                    reconnectTun()
+                    // The same toggle routes Russian SITES direct — that part lives in the Xray
+                    // config, not in the TUN.
+                    val ru = v[3] as Boolean
+                    if (ru != ruSitesDirect) opMutex.withLock {
+                        ruSitesDirect = ru
+                        if (!openFluxMode) restartXrayForSettingsLocked("Russian sites routing")
+                    }
+                }
         }
     }
 
@@ -1464,7 +1489,10 @@ class MyVpnService : VpnService() {
         val user = proxyUser
         val pass = proxyPass
         if (port <= 0 || user.isEmpty()) return null
-        val report = serviceScope.async(Dispatchers.IO) { AppPathProbe(port, user, pass).run() }.await()
+        // Russian sites go direct with "Российские приложения без VPN" — a ya.ru probe would then
+        // test the phone's own internet, not the tunnel.
+        val domains = if (ruSitesDirect) AppPathProbe.NON_RU_DOMAINS else AppPathProbe.DEFAULT_DOMAINS
+        val report = serviceScope.async(Dispatchers.IO) { AppPathProbe(port, user, pass).run(domains) }.await()
         lastAppPathReport = report.toString()
         if (report.result == AppPathResult.OK) Log.d(TAG, "App path: $report")
         else Log.w(TAG, "App path: $report")
