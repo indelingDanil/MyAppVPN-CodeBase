@@ -24,9 +24,22 @@ data class VlessConfig(
     val host: String = "",                // `host` — ws/httpupgrade/xhttp Host header, tcp-http host
     val alpn: List<String> = emptyList(), // `alpn` — comma list, e.g. ["h2", "http/1.1"] (TLS only)
     val spiderX: String = "",             // `spx` — Reality spiderX
-    val headerType: String = "",          // `headerType` — "http" for tcp HTTP obfuscation, "none"
-    val xhttpMode: String = "",           // `mode` — xhttp: "auto" / "packet-up" / "stream-up" / "stream-one"
-    val xhttpExtra: String = "",          // `extra` — xhttp raw JSON object (applied only if valid JSON)
+    val headerType: String = "",          // `headerType` — tcp: "http" obfuscation / "none"; mKCP: srtp/utp/wechat-video/dtls/wireguard/dns
+    val xhttpMode: String = "",           // `mode` — xhttp: "auto" / "packet-up" / "stream-up" / "stream-one";
+                                          //          gRPC: "gun" (default) / "multi" (→ grpcSettings.multiMode)
+    val xhttpExtra: String = "",          // `extra` — xhttp raw JSON object (whitelist-sanitized when built)
+    // ── Share-link standard (XTLS/Xray-core discussion #716) extras; all validated by the parser
+    //    so that a bad value can never make Xray refuse the whole (balancer) config ──
+    val encryption: String = "none",      // `encryption` — users[].encryption: "none" | "mlkem768x25519plus.…"
+    val pinnedPeerCertSha256: String = "",// `pcs` — TLS: comma list of lowercase hex SHA-256 (colons stripped)
+    val verifyPeerCertByName: String = "",// `vcn` — TLS: comma list of names the cert is verified against
+    val echConfigList: String = "",       // `ech` — TLS: base64 ECHConfigList or "[name+]scheme://dns-server"
+    val mldsa65Verify: String = "",       // `pqv` — REALITY: base64url ML-DSA-65 public key (1952 bytes)
+    val grpcAuthority: String = "",       // `authority` — gRPC :authority
+    val kcpMtu: Int = 0,                  // `mtu` — mKCP (0 = Xray default)
+    val kcpTti: Int = 0,                  // `tti` — mKCP (0 = Xray default)
+    val kcpSeed: String = "",             // `seed` — mKCP legacy obfuscation password (→ finalmask mkcp-legacy)
+    val finalMask: String = "",           // `fm` — sanitized finalmask JSON object ("" = none)
     // ── Protocol + Hysteria2-only fields ──
     val protocol: String = PROTOCOL_VLESS, // "vless" | "hysteria2"
     val hyAuth: String = "",              // userinfo of hysteria2://AUTH@… (URL-decoded; "user:pass" kept whole)
