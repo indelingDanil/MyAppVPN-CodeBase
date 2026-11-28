@@ -1,6 +1,7 @@
 package com.myappvpn.domain.validation
 
 import com.myappvpn.data.model.ServerProfile
+import com.myappvpn.data.parser.XrayJsonImporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress
@@ -73,6 +74,8 @@ class HandshakeProbe @Inject constructor() {
     }
 
     private fun extractSni(vlessUri: String): String {
+        // Xray-JSON server: vlessUri holds the outbound JSON, not a link.
+        if (XrayJsonImporter.isStoredOutbound(vlessUri)) return XrayJsonImporter.parseStored(vlessUri)?.sni.orEmpty()
         val queryStart = vlessUri.indexOf('?')
         if (queryStart < 0) return ""
         val fragment = vlessUri.indexOf('#')

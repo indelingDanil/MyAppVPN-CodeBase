@@ -15,6 +15,8 @@ object VlessUriParser {
      * Format: vless://UUID@host:port?params#fragment
      */
     fun parse(uri: String): VlessConfig? {
+        // Servers from Xray-JSON subscriptions store their sanitized outbound JSON instead of a link.
+        if (XrayJsonImporter.isStoredOutbound(uri)) return XrayJsonImporter.parseStored(uri)
         if (hysteria2Prefix(uri) != null) return parseHysteria2(uri)
         return parseVless(uri)
     }
@@ -240,7 +242,7 @@ object VlessUriParser {
      *  - mKCP: unknown `headerType` → dropped (packets undecodable); `mtu` / `tti` out of range → default.
      *  - `fm`: whitelist-sanitized (XrayJsonSanitizer.finalMask); a server-paired mask we can't pass → dropped.
      */
-    private fun sanitizeForXray(c: VlessConfig, rejectPlaintext: Boolean = true): VlessConfig? {
+    internal fun sanitizeForXray(c: VlessConfig, rejectPlaintext: Boolean = true): VlessConfig? {
         val transport = c.transport.lowercase()
         val security = c.security.lowercase().ifEmpty { "none" }
         if (transport !in SUPPORTED_TRANSPORTS) return null
@@ -317,11 +319,17 @@ object VlessUriParser {
     }
 
     /**
-     * Parse list of share links (vless://, hysteria2://, hy2://) from subscription text (one per line).
+     * Parse list of share links (vless://, hysteria2://, hy2://) from subscription text (one per line),
+     * or an Xray-JSON body (XrayJsonImporter).
      * If the text contains no such links, try decoding it as base64 first — many third-party
      * subscriptions ship the whole list as a single base64 blob.
      */
     fun parseSubscription(text: String): List<Pair<VlessConfig, String>> {
+        // Xray JSON (what Remnawave / Marzban serve to Happ / v2rayNG): array of full configs, one
+        // config or one outbound. The String of each pair is then the sanitized outbound JSON.
+        if (XrayJsonImporter.looksLikeJson(text)) {
+            XrayJsonImporter.parseSubscription(text).takeIf { it.isNotEmpty() }?.let { return it }
+        }
         val effective = if (containsLink(text)) text else (decodeBase64(text) ?: text)
         return effective.lines()
             .map { it.trim() }
@@ -376,6 +384,7 @@ object VlessUriParser {
      */
     internal fun identityKey(uri: String): String? = runCatching {
         val trimmed = uri.trim()
+        if (XrayJsonImporter.isStoredOutbound(trimmed)) return XrayJsonImporter.identityKey(trimmed)
         if (hysteria2Prefix(trimmed) != null) return hysteria2IdentityKey(trimmed)
         if (!trimmed.regionMatches(0, "vless://", 0, 8, ignoreCase = true)) return null
         val withoutScheme = trimmed.substringBefore('#').substring(8)
