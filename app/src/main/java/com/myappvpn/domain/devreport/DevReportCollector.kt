@@ -282,6 +282,14 @@ object DevReportCollector {
             }
         )
         sb.appendLine(L("Российские сайты без VPN: ", "Russian sites without VPN: ") + yn(ruDirect))
+        // Per-app RU choice (counts only — package names would identify the user's apps).
+        runCatching { prefs.ruBypassUserChoice.first() }.getOrNull()?.let { (userExcluded, userIncluded) ->
+            sb.appendLine(
+                L("Выбор по приложениям (RU): оставлены в VPN: ${userExcluded.size}, добавлены без VPN: ${userIncluded.size}",
+                    "Per-app RU choice: kept in VPN: ${userExcluded.size}, added without VPN: ${userIncluded.size}") +
+                    " (ru_bypass_user_excluded/included)"
+            )
+        }
         sb.appendLine(L("Гео-базы: ", "Geo databases: ") + geoStatus(context, ru))
         runCatching { dnsRepository.effectiveConfig() }.getOrNull()?.let { eff ->
             sb.appendLine("DNS (Xray): " + eff.servers.joinToString { describeDnsEntry(it.address, it.port) } +
