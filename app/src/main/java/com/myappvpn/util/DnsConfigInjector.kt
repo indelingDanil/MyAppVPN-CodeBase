@@ -7,17 +7,41 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Rewrites the DNS part of an Xray config produced by [XrayConfigBuilder] (single or balancer mode)
- * to use the user's DNS servers. Pure function — only depends on org.json.
+ * Rewrites the DNS part of an Xray config produced by [XrayConfigBuilder] (single, balancer or
+ * OpenFlux chain) to use the user's DNS servers. Pure function — only depends on org.json.
+ * [XrayConfigBuilder] also runs it with the defaults on every template ([applyDefaults]), so a
+ * config used without the user's DNS (micro-test, DNS settings not loaded yet) behaves the same.
  *
  * What it does:
- *  1. Replaces root `dns` with `{servers, hosts?, queryStrategy, tag:"dns-internal"}`.
- *  2. Inserts as the FIRST routing rule `{type:field, inboundTag:["dns-internal"], outboundTag:<vless>}`
+ *  1. Replaces root `dns` with
+ *     `{servers, hosts?, queryStrategy, enableParallelQuery, serveStale, serveExpiredTTL, tag:"dns-internal"}`
+ *     (option names checked against Xray v26.11.9 infra/conf/dns.go):
+ *     - every server becomes an object with `timeoutMs` [SERVER_TIMEOUT_MS] (Xray's default is
+ *       4000 ms per server, and serial mode waited for each dead DoH in turn);
+ *     - `enableParallelQuery`: ALL servers are queried at once (app/dns/dns.go asyncQueryAll);
+ *       adjacent servers with the same policy (clientIp/skipFallback/queryStrategy/tag/domains/
+ *       expected/unexpected IPs — none of which the user list sets) form one group; the first
+ *       valid answer of the earliest group wins, a later group is used only when every server
+ *       of the earlier groups failed;
+ *     - `serveStale` + `serveExpiredTTL` [SERVE_EXPIRED_TTL]: a record expired less than 24 h ago
+ *       is answered at once while a background refresh runs — pages keep opening while the
+ *       resolver path hiccups (server switch, DoH stall);
+ *     - `disableFallback` / `disableFallbackIfMatch` stay false (omitted): there are no `domains`
+ *       rules, so true would leave only the first server for every query.
+ *  2. Plain-DNS fallback: if every server is DoH (the default list, or a user list made only of
+ *     `https://` entries) and the exit carries UDP, [PLAIN_FALLBACK_SERVERS] are appended as the
+ *     last group. They carry an explicit `tag:"dns-internal"` (the same effective tag) only to get
+ *     a different policy id → their own parallel group: DoH answers always win, plain answers are
+ *     used only when every DoH failed (DoH blocked/throttled at the exit). Like DoH, the queries
+ *     go through the proxy (dns-internal rule below) — the ISP sees nothing, the exit sees what
+ *     it already sees (destinations). NOT added when the user list already contains plain
+ *     UDP/TCP servers (the user chose their resolvers) or in the OpenFlux chain (TCP CONNECT only).
+ *  3. Inserts as the FIRST routing rule `{type:field, inboundTag:["dns-internal"], outboundTag:<vless>}`
  *     (single mode) or `{…, balancerTag:<balancer>}` (balancer mode — detected by a non-empty
  *     `routing.balancers`). Without it, the resolver's own plain UDP/TCP queries to :53 would match
  *     the port-53 hijack rule and loop back into `dns-out`. It also makes hostname-DoH work without
  *     local resolution: the request goes to the proxy with the domain, the exit resolves it.
- *  3. Sets `rules` on the `dns-out` outbound: A/AAAA are hijacked to the resolver, every other
+ *  4. Sets `rules` on the `dns-out` outbound: A/AAAA are hijacked to the resolver, every other
  *     query type gets a fast REFUSED instead of a timeout (the former `nonIPQuery: "reject"`).
  * Idempotent: a previous dns-internal rule is removed before inserting.
  */
@@ -28,12 +52,24 @@ object DnsConfigInjector {
     const val STRATEGY_IPV4 = "UseIPv4"
     const val STRATEGY_IP = "UseIP"
 
+    /** Per-server query timeout, ms (Xray default 4000). */
+    const val SERVER_TIMEOUT_MS = 2000
+
+    /** How long (s) after expiry a cached record may still be served (with a background refresh). */
+    const val SERVE_EXPIRED_TTL = 86400
+
+    /**
+     * Last-resort plain UDP resolvers (queried through the exit): Google + Yandex — a foreign and
+     * a Russian anycast, so at least one is likely reachable from exits in RU data centers too.
+     */
+    val PLAIN_FALLBACK_SERVERS: List<String> = listOf("8.8.8.8", "77.88.8.8")
+
     fun inject(configJson: String, dns: EffectiveDns): String =
         inject(configJson, dns.servers, dns.hosts, dns.queryStrategy)
 
     /**
      * @param servers entries of `dns.servers`: [XrayDnsEntry], String, or JSONObject (in order).
-     *                Empty → the built-in default (Cloudflare + Google DoH).
+     *                Empty → the built-in default ([DnsPresets.DEFAULT_SERVERS]).
      * @param hosts   `dns.hosts` (hostname → IPs); omitted when empty.
      * @param queryStrategy "UseIPv4" or "UseIP" (anything else → "UseIPv4").
      */
@@ -44,18 +80,46 @@ object DnsConfigInjector {
         queryStrategy: String,
     ): String {
         val root = JSONObject(configJson)
+        injectInto(root, servers, hosts, queryStrategy)
+        return root.toString(2)
+    }
+
+    /** The built-in default DNS, applied in place (used by the [XrayConfigBuilder] templates). */
+    fun applyDefaults(root: JSONObject) = injectInto(root, emptyList(), emptyMap(), STRATEGY_IPV4)
+
+    /** In-place variant of [inject]; needs the config's outbounds/balancers to be present already. */
+    fun injectInto(
+        root: JSONObject,
+        servers: List<Any>,
+        hosts: Map<String, List<String>>,
+        queryStrategy: String,
+    ) {
+        val routing = root.optJSONObject("routing") ?: JSONObject().also { root.put("routing", it) }
+        val balancerTag = routing.optJSONArray("balancers")
+            ?.let { arr -> (0 until arr.length()).firstNotNullOfOrNull { i ->
+                arr.optJSONObject(i)?.optString("tag")?.takeIf { it.isNotEmpty() }
+            } }
+        val proxyTag = findProxyOutboundTag(root)
 
         // 1. dns block
+        val entries = servers.mapNotNull { serverObject(it) }
+            .ifEmpty { DnsPresets.DEFAULT_SERVERS.mapNotNull { serverObject(it) } }
         val serverArr = JSONArray()
-        servers.forEach { s ->
-            when (s) {
-                is XrayDnsEntry -> serverArr.put(s.toJson())
-                is JSONObject -> serverArr.put(s)
-                is String -> { if (s.isNotBlank()) serverArr.put(s) }
-                else -> Unit
+        entries.forEach { o ->
+            if (!o.has("timeoutMs")) o.put("timeoutMs", SERVER_TIMEOUT_MS)
+            serverArr.put(o)
+        }
+        // 2. plain-DNS fallback: its own parallel group, after every DoH
+        val udpCapable = balancerTag != null || !isTcpOnlyChain(root, proxyTag)
+        if (udpCapable && entries.all { isDoh(it) }) {
+            PLAIN_FALLBACK_SERVERS.forEach { ip ->
+                serverArr.put(JSONObject().apply {
+                    put("address", ip)
+                    put("timeoutMs", SERVER_TIMEOUT_MS)
+                    put("tag", DNS_TAG)
+                })
             }
         }
-        if (serverArr.length() == 0) DnsPresets.DEFAULT_SERVERS.forEach { serverArr.put(it) }
 
         root.put("dns", JSONObject().apply {
             put("servers", serverArr)
@@ -72,22 +136,19 @@ object DnsConfigInjector {
                 "queryStrategy",
                 if (queryStrategy == STRATEGY_IP) STRATEGY_IP else STRATEGY_IPV4
             )
+            put("enableParallelQuery", true)
+            put("serveStale", true)
+            put("serveExpiredTTL", SERVE_EXPIRED_TTL)
             put("tag", DNS_TAG)
         })
 
-        // 2. routing: resolver's own traffic → proxy / balancer, FIRST rule
-        val routing = root.optJSONObject("routing") ?: JSONObject().also { root.put("routing", it) }
+        // 3. routing: resolver's own traffic → proxy / balancer, FIRST rule
         val oldRules = routing.optJSONArray("rules") ?: JSONArray()
-        val balancerTag = routing.optJSONArray("balancers")
-            ?.let { arr -> (0 until arr.length()).firstNotNullOfOrNull { i ->
-                arr.optJSONObject(i)?.optString("tag")?.takeIf { it.isNotEmpty() }
-            } }
-
         val dnsRule = JSONObject().apply {
             put("type", "field")
             put("inboundTag", JSONArray().apply { put(DNS_TAG) })
             if (balancerTag != null) put("balancerTag", balancerTag)
-            else put("outboundTag", findProxyOutboundTag(root))
+            else put("outboundTag", proxyTag)
         }
         val newRules = JSONArray().apply { put(dnsRule) }
         for (i in 0 until oldRules.length()) {
@@ -97,7 +158,7 @@ object DnsConfigInjector {
         }
         routing.put("rules", newRules)
 
-        // 3. dns-out: answer A/AAAA via the resolver, REFUSED (rcode 5) for everything else.
+        // 4. dns-out: answer A/AAAA via the resolver, REFUSED (rcode 5) for everything else.
         //    Exact equivalent of the legacy `nonIPQuery:"reject"` (Xray infra/conf/dns_proxy.go
         //    buildLegacyDNSPolicy), which 26.11.9 deprecates — and refuses to mix with `rules`.
         root.optJSONArray("outbounds")?.let { outs ->
@@ -111,15 +172,13 @@ object DnsConfigInjector {
                 }
             }
         }
-
-        return root.toString(2)
     }
 
     /**
      * Restrict [dns] to resolvers reachable through an exit that only does TCP CONNECT to
      * 80/443 (OpenFlux bridge): keeps DoH (`https://…`) entries on port 443 (no explicit port
      * or `:443`); drops plain UDP/TCP and DoH on other ports. Empty result → the built-in
-     * default ([DnsPresets.DEFAULT_SERVERS], Cloudflare + Google DoH). hosts / queryStrategy kept.
+     * default ([DnsPresets.DEFAULT_SERVERS], IP-based DoH). hosts / queryStrategy kept.
      */
     fun restrictToDoh443(dns: EffectiveDns): EffectiveDns {
         val kept = dns.servers.filter { isDoh443(it) }
@@ -134,6 +193,32 @@ object DnsConfigInjector {
         if (!a.lowercase().startsWith("https://")) return false
         val port = try { java.net.URI(a).port } catch (_: Exception) { return false }
         return port == -1 || port == 443
+    }
+
+    /** One `dns.servers` entry as an object (`{"address":…, "port"?:…}`); null if blank/unknown. */
+    private fun serverObject(s: Any): JSONObject? = when (s) {
+        is XrayDnsEntry -> if (s.address.isBlank()) null else JSONObject().apply {
+            put("address", s.address.trim())
+            s.port?.let { put("port", it) }
+        }
+        is JSONObject -> JSONObject(s.toString())
+        is String -> if (s.isBlank()) null else JSONObject().put("address", s.trim())
+        else -> null
+    }
+
+    private fun isDoh(o: JSONObject): Boolean =
+        !o.has("port") && o.optString("address").trim().lowercase().startsWith("https://")
+
+    /**
+     * OpenFlux chain: the resolver's route is a SOCKS client to the local bridge, which only does
+     * TCP CONNECT to 80/443 — plain UDP resolvers would just time out there.
+     */
+    private fun isTcpOnlyChain(root: JSONObject, proxyTag: String): Boolean {
+        val outs = root.optJSONArray("outbounds") ?: return false
+        return (0 until outs.length()).any { i ->
+            val o = outs.optJSONObject(i)
+            o != null && o.optString("tag") == proxyTag && o.optString("protocol") == "socks"
+        }
     }
 
     /** `[{"action":"hijack","qType":"1,28"},{"action":"return","rCode":5}]` (A/AAAA → resolver, rest REFUSED). */

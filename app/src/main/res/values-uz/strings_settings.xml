@@ -89,15 +89,15 @@
     <!-- DNS -->
     <string name="dns_title">DNS serverlar</string>
     <string name="dns_cd_back">Orqaga</string>
-    <string name="dns_summary_default">Standart (Cloudflare, Google DoH)</string>
+    <string name="dns_summary_default">Standart (Cloudflare, Google, Quad9 DoH)</string>
     <string name="dns_intro">Shaxsiy DNS serverlaringiz. Soʻrovlar VPN tunneli orqali oʻtadi. Ulangan holatda oʻzgarishlar darhol kuchga kiradi.</string>
     <string name="dns_order_hint">Tartib muhim: serverlarga yuqoridan pastga qarab murojaat qilinadi. Jami %1$d tagacha, bir vaqtda koʻpi bilan %2$d tasi yoqilgan.</string>
     <string name="dns_added_disabled">Oʻchirilgan holda qoʻshildi: bir vaqtda koʻpi bilan %1$d tasini yoqish mumkin</string>
     <string name="dns_add_button">Server qoʻshish</string>
     <string name="dns_presets_label">Qoʻshish:</string>
     <string name="dns_preset_already_added">allaqachon qoʻshilgan</string>
-    <string name="dns_list_empty">Roʻyxat boʻsh — standart serverlar ishlatiladi (Cloudflare, Google DoH).</string>
-    <string name="dns_all_disabled">Barcha serverlar oʻchirilgan — standart serverlar ishlatiladi (Cloudflare, Google DoH).</string>
+    <string name="dns_list_empty">Roʻyxat boʻsh — standart serverlar ishlatiladi (Cloudflare, Google, Quad9 DoH).</string>
+    <string name="dns_all_disabled">Barcha serverlar oʻchirilgan — standart serverlar ishlatiladi (Cloudflare, Google, Quad9 DoH).</string>
     <string name="dns_ipv6_title">IPv6 javoblari (AAAA)</string>
     <string name="dns_ipv6_on">IPv4 va IPv6 manzillarni qaytarish</string>
     <string name="dns_ipv6_off">Faqat IPv4 (tavsiya etiladi)</string>
@@ -107,7 +107,7 @@
     <string name="dns_delete_confirm">Oʻchirish</string>
     <string name="dns_cancel">Bekor qilish</string>
     <string name="dns_reset_title">DNS standartga qaytarilsinmi?</string>
-    <string name="dns_reset_message">Roʻyxat tozalanadi va standart serverlar (Cloudflare, Google DoH) ishlatiladi. IPv6 javoblari oʻchiriladi.</string>
+    <string name="dns_reset_message">Roʻyxat tozalanadi va standart serverlar (Cloudflare, Google, Quad9 DoH) ishlatiladi. IPv6 javoblari oʻchiriladi.</string>
     <string name="dns_reset_confirm">Qaytarish</string>
     <string name="dns_cd_move_up">%1$s ni yuqoriga surish</string>
     <string name="dns_cd_move_down">%1$s ni pastga surish</string>

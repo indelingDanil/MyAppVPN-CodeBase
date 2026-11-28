@@ -43,6 +43,40 @@ object XrayConfigBuilder {
     }
 
     /**
+     * Sniffing for the proxy inbounds (tun2socks socks + hotspot socks/http). Names checked
+     * against Xray v26.11.9 infra/conf/xray.go SniffingConfig.
+     *
+     * `routeOnly: false` — the destination is REPLACED by the sniffed domain (HTTP Host / TLS SNI /
+     * QUIC SNI), so the exit resolves it (v2rayNG / sing-box clients do the same). Apps then work
+     * even when the IP they got from the in-tunnel resolver is stale, wrong for the exit's region
+     * or came from their own DNS — the "connected but no internet" case on RU mobile whitelists.
+     *
+     * `ipsExcluded`: private / loopback / TUN-subnet destinations are never overridden — the
+     * IP-based rules (geoip:private → direct, local-block, hotspot-private-block) must keep seeing
+     * the real IP (a LAN host with a public SNI would otherwise go to the exit).
+     * `domainsExcluded` (substring match): endpoints that break when re-resolved by name — Apple
+     * push (certificate/SNI mismatch) and Xiaomi "Mijia Cloud" (bogus SNI), as in the Xray docs.
+     */
+    fun sniffing(): JSONObject = JSONObject().apply {
+        put("enabled", true)
+        put("destOverride", JSONArray().apply {
+            put("http")
+            put("tls")
+            put("quic")
+        })
+        put("routeOnly", false)
+        put("ipsExcluded", JSONArray().apply {
+            put("geoip:private")
+            LOCAL_BLOCK_IPS.forEach { put(it) }
+        })
+        put("domainsExcluded", JSONArray().apply {
+            SNIFF_DOMAINS_EXCLUDED.forEach { put(it) }
+        })
+    }
+
+    val SNIFF_DOMAINS_EXCLUDED = listOf("courier.push.apple.com", "Mijia Cloud")
+
+    /**
      * Builds a minimal but complete xray JSON config for VLESS with various transport types.
      * Inbound: SOCKS5 on 127.0.0.1:socksPort (ALWAYS loopback — hotspot sharing adds its own
      * dedicated inbounds bound to the hotspot IP, see MyVpnService.prepareConfig).
@@ -66,16 +100,10 @@ object XrayConfigBuilder {
             put("access", "none")
         })
 
-        // DNS — DoH resolver (encrypted; IP-based URLs avoid the bootstrap problem).
-        // App DNS on :53 is hijacked to this resolver via the dns-out outbound + the
-        // port-53 routing rule below, so the untrusted exit never sees plaintext DNS
-        // (and can't spoof it). The DoH request itself egresses through the proxy.
-        root.put("dns", JSONObject().apply {
-            put("servers", JSONArray().apply {
-                put("https://1.1.1.1/dns-query")   // Cloudflare DoH
-                put("https://8.8.8.8/dns-query")   // Google DoH
-            })
-        })
+        // DNS — DoH resolver (encrypted; IP-based URLs avoid the bootstrap problem), added at the
+        // end by DnsConfigInjector.applyDefaults (parallel DoH + plain-UDP fallback, all through
+        // the proxy). App DNS on :53 is hijacked to this resolver via the dns-out outbound + the
+        // port-53 routing rule below, so the ISP never sees plaintext DNS.
 
         // Inbounds
         root.put("inbounds", JSONArray().apply {
@@ -85,6 +113,7 @@ object XrayConfigBuilder {
                 put("port", socksPort)
                 put("listen", listenAddr)
                 put("protocol", "socks")
+                put("sniffing", sniffing())
                 put("settings", JSONObject().apply {
                     if (socksAccount != null) {
                         put("auth", "password")
@@ -152,6 +181,7 @@ object XrayConfigBuilder {
         })
 
         applyLocalBlockRules(root)
+        DnsConfigInjector.applyDefaults(root)   // last, like prepareConfig: dns-internal rule first
         return root.toString(2)
     }
 
@@ -174,12 +204,7 @@ object XrayConfigBuilder {
             put("access", "none")
         })
 
-        root.put("dns", JSONObject().apply {
-            put("servers", JSONArray().apply {
-                put("https://1.1.1.1/dns-query")
-                put("https://8.8.8.8/dns-query")
-            })
-        })
+        // DNS: DnsConfigInjector.applyDefaults at the end (needs outbounds + balancer).
 
         // Local control API — RoutingService only (balancer override `bo` / info `bi`: the app
         // pins the balancer to a chosen proxy without restarting Xray). ObservatoryService was
@@ -198,6 +223,7 @@ object XrayConfigBuilder {
                 put("port", socksPort)
                 put("listen", listenAddr)
                 put("protocol", "socks")
+                put("sniffing", sniffing())
                 put("settings", JSONObject().apply {
                     put("auth", "noauth")
                     put("udp", true)
@@ -281,6 +307,7 @@ object XrayConfigBuilder {
         })
 
         applyLocalBlockRules(root)
+        DnsConfigInjector.applyDefaults(root)   // last, like prepareConfig: dns-internal rule first
         return root.toString(2)
     }
 
@@ -309,13 +336,8 @@ object XrayConfigBuilder {
             put("access", "none")
         })
 
-        // DoH only (TCP 443 → through the bridge). Plain UDP resolvers would be dead here.
-        root.put("dns", JSONObject().apply {
-            put("servers", JSONArray().apply {
-                put("https://1.1.1.1/dns-query")
-                put("https://8.8.8.8/dns-query")
-            })
-        })
+        // DNS: DoH only (TCP 443 → through the bridge) — DnsConfigInjector.applyDefaults at the
+        // end sees the socks "proxy" outbound and skips the plain-UDP fallback (dead here).
 
         root.put("inbounds", JSONArray().apply {
             put(JSONObject().apply {
@@ -323,6 +345,9 @@ object XrayConfigBuilder {
                 put("port", socksPort)
                 put("listen", listenAddr)
                 put("protocol", "socks")
+                // Sniffed domain → SOCKS5 CONNECT by name (the bridge supports ATYP domain), so the
+                // OpenFlux exit resolves it. UDP (incl. QUIC) is still blocked by the rule below.
+                put("sniffing", sniffing())
                 put("settings", JSONObject().apply {
                     put("auth", "noauth")   // the service injects the session credentials
                     put("udp", true)        // tun2socks needs UDP ASSOCIATE (DNS :53 → dns-out)
@@ -394,6 +419,7 @@ object XrayConfigBuilder {
         })
 
         applyLocalBlockRules(root)
+        DnsConfigInjector.applyDefaults(root)   // last, like prepareConfig: dns-internal rule first
         return root.toString(2)
     }
 

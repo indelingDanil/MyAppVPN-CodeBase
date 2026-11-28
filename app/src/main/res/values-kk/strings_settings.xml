@@ -89,15 +89,15 @@
     <!-- DNS -->
     <string name="dns_title">DNS серверлері</string>
     <string name="dns_cd_back">Артқа</string>
-    <string name="dns_summary_default">Әдепкі (Cloudflare, Google DoH)</string>
+    <string name="dns_summary_default">Әдепкі (Cloudflare, Google, Quad9 DoH)</string>
     <string name="dns_intro">Өз DNS серверлеріңіз. Сұраулар VPN туннелі арқылы өтеді. Қосылып тұрғанда өзгерістер бірден қолданылады.</string>
     <string name="dns_order_hint">Реті маңызды: серверлерге жоғарыдан төменге қарай сұрау жіберіледі. Барлығы ең көбі %1$d, бір уақытта ең көбі %2$d қосулы.</string>
     <string name="dns_added_disabled">Өшірулі күйде қосылды: бір уақытта ең көбі %1$d қосуға болады</string>
     <string name="dns_add_button">Сервер қосу</string>
     <string name="dns_presets_label">Қосу:</string>
     <string name="dns_preset_already_added">тізімде бар</string>
-    <string name="dns_list_empty">Тізім бос — әдепкі серверлер пайдаланылады (Cloudflare, Google DoH).</string>
-    <string name="dns_all_disabled">Барлық серверлер өшірулі — әдепкі серверлер пайдаланылады (Cloudflare, Google DoH).</string>
+    <string name="dns_list_empty">Тізім бос — әдепкі серверлер пайдаланылады (Cloudflare, Google, Quad9 DoH).</string>
+    <string name="dns_all_disabled">Барлық серверлер өшірулі — әдепкі серверлер пайдаланылады (Cloudflare, Google, Quad9 DoH).</string>
     <string name="dns_ipv6_title">IPv6 жауаптары (AAAA)</string>
     <string name="dns_ipv6_on">IPv4 және IPv6 мекенжайларын қайтару</string>
     <string name="dns_ipv6_off">Тек IPv4 (ұсынылады)</string>
@@ -107,7 +107,7 @@
     <string name="dns_delete_confirm">Жою</string>
     <string name="dns_cancel">Бас тарту</string>
     <string name="dns_reset_title">DNS-ті қалпына келтіру керек пе?</string>
-    <string name="dns_reset_message">Тізім тазаланып, әдепкі серверлер (Cloudflare, Google DoH) пайдаланылады. IPv6 жауаптары өшіріледі.</string>
+    <string name="dns_reset_message">Тізім тазаланып, әдепкі серверлер (Cloudflare, Google, Quad9 DoH) пайдаланылады. IPv6 жауаптары өшіріледі.</string>
     <string name="dns_reset_confirm">Қалпына келтіру</string>
     <string name="dns_cd_move_up">%1$s жоғары жылжыту</string>
     <string name="dns_cd_move_down">%1$s төмен жылжыту</string>

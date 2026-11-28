@@ -89,15 +89,15 @@
     <!-- DNS -->
     <string name="dns_title">سرورهای DNS</string>
     <string name="dns_cd_back">بازگشت</string>
-    <string name="dns_summary_default">پیش‌فرض (Cloudflare، Google DoH)</string>
+    <string name="dns_summary_default">پیش‌فرض (Cloudflare، Google، Quad9 DoH)</string>
     <string name="dns_intro">سرورهای DNS دلخواه شما. درخواست‌ها از طریق تونل VPN ارسال می‌شوند. تغییرات در حین اتصال بلافاصله اعمال می‌شوند.</string>
     <string name="dns_order_hint">ترتیب مهم است: سرورها از بالا به پایین پرسیده می‌شوند. حداکثر %1$d سرور در مجموع، و حداکثر %2$d سرور فعال همزمان.</string>
     <string name="dns_added_disabled">به‌صورت غیرفعال اضافه شد: حداکثر %1$d سرور می‌توانند همزمان فعال باشند</string>
     <string name="dns_add_button">افزودن سرور</string>
     <string name="dns_presets_label">افزودن:</string>
     <string name="dns_preset_already_added">قبلاً اضافه شده</string>
-    <string name="dns_list_empty">فهرست خالی است — از سرورهای پیش‌فرض استفاده می‌شود (Cloudflare، Google DoH).</string>
-    <string name="dns_all_disabled">همه سرورها غیرفعال هستند — از سرورهای پیش‌فرض استفاده می‌شود (Cloudflare، Google DoH).</string>
+    <string name="dns_list_empty">فهرست خالی است — از سرورهای پیش‌فرض استفاده می‌شود (Cloudflare، Google، Quad9 DoH).</string>
+    <string name="dns_all_disabled">همه سرورها غیرفعال هستند — از سرورهای پیش‌فرض استفاده می‌شود (Cloudflare، Google، Quad9 DoH).</string>
     <string name="dns_ipv6_title">پاسخ‌های IPv6 (AAAA)</string>
     <string name="dns_ipv6_on">بازگرداندن آدرس‌های IPv4 و IPv6</string>
     <string name="dns_ipv6_off">فقط IPv4 (توصیه‌شده)</string>
@@ -107,7 +107,7 @@
     <string name="dns_delete_confirm">حذف</string>
     <string name="dns_cancel">لغو</string>
     <string name="dns_reset_title">DNS بازنشانی شود؟</string>
-    <string name="dns_reset_message">فهرست پاک می‌شود و از سرورهای پیش‌فرض (Cloudflare، Google DoH) استفاده خواهد شد. پاسخ‌های IPv6 خاموش می‌شوند.</string>
+    <string name="dns_reset_message">فهرست پاک می‌شود و از سرورهای پیش‌فرض (Cloudflare، Google، Quad9 DoH) استفاده خواهد شد. پاسخ‌های IPv6 خاموش می‌شوند.</string>
     <string name="dns_reset_confirm">بازنشانی</string>
     <string name="dns_cd_move_up">انتقال %1$s به بالا</string>
     <string name="dns_cd_move_down">انتقال %1$s به پایین</string>

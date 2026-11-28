@@ -89,15 +89,15 @@
     <!-- DNS -->
     <string name="dns_title">DNS sunucuları</string>
     <string name="dns_cd_back">Geri</string>
-    <string name="dns_summary_default">Varsayılan (Cloudflare, Google DoH)</string>
+    <string name="dns_summary_default">Varsayılan (Cloudflare, Google, Quad9 DoH)</string>
     <string name="dns_intro">Kendi DNS sunucularınız. Sorgular VPN tünelinden geçer. Değişiklikler bağlıyken hemen uygulanır.</string>
     <string name="dns_order_hint">Sıra önemlidir: sunucular yukarıdan aşağıya sorgulanır. Toplam en fazla %1$d, aynı anda en fazla %2$d açık.</string>
     <string name="dns_added_disabled">Kapalı olarak eklendi: aynı anda en fazla %1$d sunucu açık olabilir</string>
     <string name="dns_add_button">Sunucu ekle</string>
     <string name="dns_presets_label">Ekle:</string>
     <string name="dns_preset_already_added">zaten eklendi</string>
-    <string name="dns_list_empty">Liste boş — varsayılan sunucular kullanılıyor (Cloudflare, Google DoH).</string>
-    <string name="dns_all_disabled">Tüm sunucular kapalı — varsayılan sunucular kullanılıyor (Cloudflare, Google DoH).</string>
+    <string name="dns_list_empty">Liste boş — varsayılan sunucular kullanılıyor (Cloudflare, Google, Quad9 DoH).</string>
+    <string name="dns_all_disabled">Tüm sunucular kapalı — varsayılan sunucular kullanılıyor (Cloudflare, Google, Quad9 DoH).</string>
     <string name="dns_ipv6_title">IPv6 yanıtları (AAAA)</string>
     <string name="dns_ipv6_on">IPv4 ve IPv6 adreslerini döndür</string>
     <string name="dns_ipv6_off">Yalnızca IPv4 (önerilir)</string>
@@ -107,7 +107,7 @@
     <string name="dns_delete_confirm">Sil</string>
     <string name="dns_cancel">İptal</string>
     <string name="dns_reset_title">DNS sıfırlansın mı?</string>
-    <string name="dns_reset_message">Liste temizlenecek ve varsayılan sunucular (Cloudflare, Google DoH) kullanılacak. IPv6 yanıtları kapatılacak.</string>
+    <string name="dns_reset_message">Liste temizlenecek ve varsayılan sunucular (Cloudflare, Google, Quad9 DoH) kullanılacak. IPv6 yanıtları kapatılacak.</string>
     <string name="dns_reset_confirm">Sıfırla</string>
     <string name="dns_cd_move_up">%1$s öğesini yukarı taşı</string>
     <string name="dns_cd_move_down">%1$s öğesini aşağı taşı</string>
