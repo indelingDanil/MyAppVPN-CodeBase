@@ -168,6 +168,95 @@ class AppPathProbeTest {
         assertEquals(AppPathResult.UNSUPPORTED, r.result)
     }
 
+    // ── Uncached-name check (Xray DNS serves stale answers for 24 h) ────────
+
+    @Test
+    fun run_freshNameNxdomain_isOk() {
+        val s = FakeSocks(answers = listOf("93.184.216.34"), fresh = "nx").also { server = it }
+        val st = AppPathProbe(s.port, "u", "p").resolve(listOf("ya.ru"), 2_000, freshCheck = true)
+        assertEquals(DnsStage.Resolved("ya.ru", listOf("93.184.216.34")), st)
+        assertTrue(s.freshQueries >= 1)
+    }
+
+    @Test
+    fun run_onlyCachedNamesAnswer_isDnsFail() {
+        val s = FakeSocks(answers = listOf("93.184.216.34"), fresh = "drop").also { server = it }
+        val r = AppPathProbe(s.port, "u", "p").run(listOf("ya.ru"), 1_500, 500)
+        assertEquals(AppPathResult.DNS_FAIL, r.result)
+        assertTrue(r.detail, r.detail.startsWith("resolver not answering"))
+        assertTrue(r.detail, r.detail.contains("ya.ru answered from cache"))
+    }
+
+    @Test
+    fun resolve_withoutFreshCheck_sendsNoRandomNames() {
+        val s = FakeSocks(answers = listOf("93.184.216.34"), fresh = "drop").also { server = it }
+        val st = AppPathProbe(s.port, "u", "p").resolve(listOf("ya.ru"), 1_500)
+        assertTrue(st is DnsStage.Resolved)
+        assertEquals(0, s.freshQueries)
+    }
+
+    @Test
+    fun resolve_freshOnly_reportsRcode() {
+        val s = FakeSocks(answers = listOf("1.2.3.4"), fresh = "nx").also { server = it }
+        val st = AppPathProbe(s.port, "u", "p").resolve(emptyList(), 1_500, freshCheck = true) as DnsStage.Resolved
+        assertEquals(DnsWire.RCODE_NXDOMAIN, st.rcode)
+        assertTrue(st.domain, st.domain.startsWith("c-") && AppPathProbe.FRESH_ZONES.any { st.domain.endsWith(".$it") })
+    }
+
+    @Test
+    fun freshName_isRandomValidLabel() {
+        val a = AppPathProbe.freshName("google.com")
+        val b = AppPathProbe.freshName("google.com")
+        assertTrue(a != b)
+        assertTrue(a, Regex("^c-[a-z0-9]{12}\\.google\\.com$").matches(a))
+        DnsWire.buildQuery(1, a)   // encodable
+    }
+
+    // ── Short failure codes ──────────────────────────────────────────────────
+
+    @Test
+    fun probeErrors_shortCodes() {
+        assertEquals("timeout", ProbeErrors.reason(java.net.SocketTimeoutException("Read timed out")))
+        assertEquals("refused", ProbeErrors.reason(java.net.ConnectException("Connection refused")))
+        assertEquals("reset", ProbeErrors.reason(java.net.SocketException("Connection reset")))
+        assertEquals("reset", ProbeErrors.reason(java.io.EOFException()))
+        assertEquals("cert", ProbeErrors.reason(javax.net.ssl.SSLHandshakeException(
+            "java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.")))
+        assertEquals("tls-alert", ProbeErrors.reason(javax.net.ssl.SSLHandshakeException(
+            "Read error: ssl=0x7b: Failure in SSL library: SSLV3_ALERT_HANDSHAKE_FAILURE")))
+        assertEquals("tls", ProbeErrors.reason(javax.net.ssl.SSLException(
+            "Read error: ssl=0x7b: Failure in SSL library, usually a protocol error")))
+        assertEquals("socks auth rejected", ProbeErrors.reason(Socks5.Refused("socks auth rejected")))
+        assertEquals("dns", ProbeErrors.reason(java.net.UnknownHostException("x")))
+    }
+
+    @Test
+    fun run_connectRefused_reportsShortReason() {
+        val s = FakeSocks(answers = listOf("93.184.216.34"), connectRep = 5).also { server = it }
+        val r = AppPathProbe(s.port, "u", "p").run(listOf("ya.ru"), 2_000, 1_500)
+        assertEquals("ya.ru → 93.184.216.34: socks connect: refused", r.detail)
+    }
+
+    @Test
+    fun dnsWire_rcodeNames() {
+        assertEquals("NOERROR", DnsWire.rcodeName(0))
+        assertEquals("SERVFAIL", DnsWire.rcodeName(2))
+        assertEquals("NXDOMAIN", DnsWire.rcodeName(3))
+        assertEquals("RCODE9", DnsWire.rcodeName(9))
+    }
+
+    @Test
+    fun connectRequest_domainAndIpv4() {
+        assertArrayEquals(
+            byteArrayOf(5, 1, 0, 3, 5) + "ya.ru".toByteArray() + byteArrayOf(1, 0xBB.toByte()),
+            Socks5.connectRequest("ya.ru", 443),
+        )
+        assertArrayEquals(Socks5.connectRequest(byteArrayOf(8, 8, 8, 8), 443), Socks5.connectRequest("8.8.8.8", 443))
+        assertNull(Socks5.parseIpv4("1.2.3"))
+        assertNull(Socks5.parseIpv4("1.2.3.256"))
+        assertNull(Socks5.parseIpv4("1.2.3.-1"))
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     /** DNS response to [query]: optional CNAME first (compressed), then A records (compressed). */
@@ -204,11 +293,14 @@ class AppPathProbeTest {
         val answers: List<String>?,
         val udpRep: Int = 0,
         val connectRep: Int = 0,
+        /** Uncached-name queries ("c-…"): "same" = like any name, "nx" = NXDOMAIN, "drop" = no answer. */
+        val fresh: String = "same",
     ) : AutoCloseable {
         private val ss = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         private val udp = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
         val port: Int get() = ss.localPort
         @Volatile var lastUdpDest: String? = null
+        @Volatile var freshQueries = 0
 
         init {
             thread(isDaemon = true) { while (!ss.isClosed) runCatching { handle(ss.accept()) } }
@@ -222,7 +314,10 @@ class AppPathProbeTest {
                         "${d[7].toInt() and 0xFF}:${((d[8].toInt() and 0xFF) shl 8) or (d[9].toInt() and 0xFF)}"
                     val ans = answers ?: return@runCatching
                     val query = d.copyOfRange(10, dp.length)
-                    val resp = d.copyOfRange(0, 10) + answerFor(query, ans)
+                    val isFresh = query.size > 14 && query[13] == 'c'.code.toByte() && query[14] == '-'.code.toByte()
+                    if (isFresh) freshQueries++
+                    if (isFresh && fresh == "drop") return@runCatching
+                    val resp = d.copyOfRange(0, 10) + (if (isFresh && fresh == "nx") answerFor(query, emptyList(), rcode = 3) else answerFor(query, ans))
                     udp.send(DatagramPacket(resp, resp.size, dp.socketAddress))
                 }
             }

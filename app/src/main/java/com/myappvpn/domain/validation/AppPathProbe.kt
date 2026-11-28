@@ -2,7 +2,6 @@ package com.myappvpn.domain.validation
 
 import java.io.DataInputStream
 import java.io.IOException
-import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -27,8 +26,20 @@ import kotlin.random.Random
  *  2. a SOCKS5 CONNECT to the returned IPv4:443 + a TLS handshake (SNI = the domain). Xray's SOCKS
  *     inbound answers CONNECT before dialing, so only real bytes back from the far end prove it.
  *
+ * DNS cache vs. this check: Xray's DNS runs with `serveStale` + `serveExpiredTTL` = 24 h
+ * (DnsConfigInjector), so a fixed name like www.google.com keeps being answered from Xray's cache
+ * long after the DoH resolver died — the check alone would never see a dead resolver. So stage 1
+ * also sends a query for a name nobody asked before ([freshName]: a random label under
+ * [FRESH_ZONES]) and requires an answer to it. Such a name can't be in any cache, so only the live
+ * upstream can answer it. NXDOMAIN counts (it comes from the zone's authoritative servers through
+ * the resolver); when its upstream fails, Xray's dns outbound sends NO response at all (rcode 0 +
+ * no IPs → dropped), which we see as a timeout. The zones are big, always-up domains without a
+ * wildcard, outside the "Russian sites direct" lists (DNS isn't routed by those rules anyway).
+ * Only the random label is sent — nothing about the user. The fixed name still provides the IP
+ * for stage 2 (a cached answer is fine there: stage 2 tests the outbound, not the resolver).
+ *
  * Blocking I/O — call on Dispatchers.IO. Android-free (unit-tested); [tlsFactory] is injectable.
- * Self-contained on purpose (the diagnostic report has its own probe; easy to dedupe later).
+ * Wire helpers ([DnsWire], [Socks5], [ProbeErrors]) are shared with the developer report.
  */
 class AppPathProbe(
     private val socksPort: Int,
@@ -45,23 +56,35 @@ class AppPathProbe(
         val DEFAULT_DOMAINS = listOf("ya.ru", "www.google.com")
         /** "Russian sites direct" on: neither name may match the RU → direct routing rules. */
         val NON_RU_DOMAINS = listOf("www.google.com", "www.cloudflare.com")
+        /**
+         * Parents of the uncached [freshName] queries (alternated per retransmit). Both answer
+         * NXDOMAIN for unknown labels (no wildcard; checked 2026-11) and are not in RU lists.
+         */
+        val FRESH_ZONES = listOf("google.com", "microsoft.com")
         const val DEFAULT_DNS_BUDGET_MS = 4_000
         const val DEFAULT_TCP_BUDGET_MS = 3_500
         private const val CONTROL_TIMEOUT_MS = 1_500
         private const val DNS_RETRANSMIT_MS = 1_200
+        private const val LABEL_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+        /** "c-<12 random [a-z0-9]>.<zone>": never queried before, so never in a DNS cache. */
+        fun freshName(zone: String = FRESH_ZONES.first(), random: Random = Random.Default): String =
+            "c-" + (1..12).map { LABEL_CHARS[random.nextInt(LABEL_CHARS.length)] }.joinToString("") + "." + zone
     }
 
     /**
      * Full check. Typical success takes a few hundred ms; worst case ≈ [dnsBudgetMs] + [tcpBudgetMs].
      * Never throws (except for thread interruption surfacing as an IOException → UNSUPPORTED).
+     * [freshCheck] = also require an answer for an uncached name (see the class doc).
      */
     fun run(
         domains: List<String> = DEFAULT_DOMAINS,
         dnsBudgetMs: Int = DEFAULT_DNS_BUDGET_MS,
         tcpBudgetMs: Int = DEFAULT_TCP_BUDGET_MS,
+        freshCheck: Boolean = true,
     ): AppPathReport {
         val t0 = System.currentTimeMillis()
-        val dns = resolve(domains, dnsBudgetMs)
+        val dns = resolve(domains, dnsBudgetMs, freshCheck)
         val dnsMs = (System.currentTimeMillis() - t0).toInt()
         when (dns) {
             is DnsStage.Unsupported -> return AppPathReport(AppPathResult.UNSUPPORTED, dns.why, dnsMs, 0, null)
@@ -88,9 +111,18 @@ class AppPathProbe(
         )
     }
 
-    /** DNS stage only: A query through SOCKS5 UDP ASSOCIATE to [dnsServer]:53. */
-    fun resolve(domains: List<String> = DEFAULT_DOMAINS, budgetMs: Int = DEFAULT_DNS_BUDGET_MS): DnsStage {
-        require(domains.isNotEmpty())
+    /**
+     * DNS stage only: A queries through SOCKS5 UDP ASSOCIATE to [dnsServer]:53. Resolved = one of
+     * [domains] returned a usable IPv4 (and, with [freshCheck], an uncached name got an answer).
+     * [domains] may be empty with [freshCheck] ("does the live resolver answer at all?"): then
+     * Resolved carries the fresh name, its A records (usually none) and its rcode.
+     */
+    fun resolve(
+        domains: List<String> = DEFAULT_DOMAINS,
+        budgetMs: Int = DEFAULT_DNS_BUDGET_MS,
+        freshCheck: Boolean = false,
+    ): DnsStage {
+        require(domains.isNotEmpty() || freshCheck)
         val deadline = System.currentTimeMillis() + budgetMs
         val control = Socket()
         try {
@@ -106,36 +138,60 @@ class AppPathProbe(
                 if (relay.rep != 0) return DnsStage.Unsupported("udp associate refused (rep=${relay.rep})")
                 // Xray answers its own listen IP; a wildcard / v6 answer means "same host".
                 val relayHost = relay.host.takeIf { it != "0.0.0.0" && !it.contains(':') } ?: socksHost
-                return udpQuery(InetSocketAddress(relayHost, relay.port), domains, deadline)
+                return udpQuery(InetSocketAddress(relayHost, relay.port), domains, freshCheck, deadline)
             } catch (e: Socks5.Refused) {
                 return DnsStage.Unsupported(e.message ?: "socks refused")
             } catch (e: IOException) {
-                return DnsStage.Unsupported("socks: ${e.javaClass.simpleName}: ${e.message}")
+                return DnsStage.Unsupported("socks: ${ProbeErrors.reason(e)}")
             }
         } finally {
             runCatching { control.close() }
         }
     }
 
-    private fun udpQuery(relay: InetSocketAddress, domains: List<String>, deadline: Long): DnsStage {
-        val dnsAddr = InetAddress.getByName(dnsServer).address
-        val sent = HashMap<Int, String>()   // query id → domain (late answers to a resend still count)
+    private fun udpQuery(relay: InetSocketAddress, domains: List<String>, fresh: Boolean, deadline: Long): DnsStage {
+        val dnsAddr = Socks5.parseIpv4(dnsServer) ?: InetAddress.getByName(dnsServer).address
+        val sent = HashMap<Int, String>()        // query id → domain (late answers to a resend still count)
+        val freshSent = HashMap<Int, String>()   // query id → uncached name
+        var resolved: DnsStage.Resolved? = null
+        var freshAnswer: DnsStage.Resolved? = if (fresh) null else DnsStage.Resolved("", emptyList())
         var lastWhy = "timeout"
+        var lastFreshWhy = "timeout"
         DatagramSocket().use { udp ->
             val buf = ByteArray(2048)
             var attempt = 0
             while (true) {
-                val now = System.currentTimeMillis()
-                if (now >= deadline) return DnsStage.Failed(lastWhy)
-                val domain = domains[attempt % domains.size]
+                if (System.currentTimeMillis() >= deadline) {
+                    val r = resolved
+                    return if (r != null || domains.isEmpty()) {
+                        DnsStage.Failed("resolver not answering: uncached name $lastFreshWhy" +
+                            (r?.let { " (${it.domain} answered from cache)" } ?: ""))
+                    } else {
+                        DnsStage.Failed(lastWhy)
+                    }
+                }
+                val batch = ArrayList<Pair<Int, String>>(2)
+                if (resolved == null && domains.isNotEmpty()) {
+                    val domain = domains[attempt % domains.size]
+                    val id = Random.nextInt(1, 0x10000)
+                    sent[id] = domain
+                    batch += id to domain
+                }
+                if (freshAnswer == null) {
+                    val name = freshName(FRESH_ZONES[attempt % FRESH_ZONES.size])
+                    var id: Int
+                    do { id = Random.nextInt(1, 0x10000) } while (id in sent || id in freshSent)
+                    freshSent[id] = name
+                    batch += id to name
+                }
                 attempt++
-                val id = Random.nextInt(1, 0x10000)
-                sent[id] = domain
-                val pkt = Socks5.udpHeader(dnsAddr, 53) + DnsWire.buildQuery(id, domain)
                 try {
-                    udp.send(DatagramPacket(pkt, pkt.size, relay))
+                    for ((id, name) in batch) {
+                        val pkt = Socks5.udpHeader(dnsAddr, 53) + DnsWire.buildQuery(id, name)
+                        udp.send(DatagramPacket(pkt, pkt.size, relay))
+                    }
                 } catch (e: IOException) {
-                    return DnsStage.Unsupported("udp send: ${e.message}")
+                    return DnsStage.Unsupported("udp send: ${ProbeErrors.reason(e)}")
                 }
                 val waitUntil = minOf(deadline, System.currentTimeMillis() + DNS_RETRANSMIT_MS)
                 while (true) {
@@ -148,26 +204,42 @@ class AppPathProbe(
                     } catch (_: SocketTimeoutException) {
                         break
                     } catch (e: IOException) {
-                        lastWhy = "udp: ${e.message}"
+                        lastWhy = "udp: ${ProbeErrors.reason(e)}"
                         break
                     }
                     val off = Socks5.udpPayloadOffset(dp.data, dp.length)
                     if (off < 0) { lastWhy = "bad socks udp header"; continue }
                     val ans = DnsWire.parseResponse(dp.data, off, dp.length - off)
                     if (ans == null) { lastWhy = "malformed dns answer"; continue }
-                    val qd = sent[ans.id] ?: continue   // not ours
-                    val ips = ans.ipv4.filter { DnsWire.isUsableIpv4(it) }
-                    when {
-                        ans.rcode != 0 -> lastWhy = "rcode=${ans.rcode} for $qd"
-                        ips.isEmpty() -> lastWhy = "no A record for $qd"
-                        else -> return DnsStage.Resolved(qd, ips)
+                    val freshQd = freshSent[ans.id]
+                    if (freshQd != null) {
+                        // NOERROR (with or without records) / NXDOMAIN = the live upstream answered.
+                        if (ans.rcode == DnsWire.RCODE_NOERROR || ans.rcode == DnsWire.RCODE_NXDOMAIN) {
+                            if (freshAnswer == null) freshAnswer = DnsStage.Resolved(freshQd, ans.ipv4, ans.rcode)
+                        } else {
+                            lastFreshWhy = ans.rcodeName
+                        }
+                    } else {
+                        val qd = sent[ans.id] ?: continue   // not ours
+                        val ips = ans.ipv4.filter { DnsWire.isUsableIpv4(it) }
+                        when {
+                            ans.rcode != 0 -> lastWhy = "${ans.rcodeName} for $qd"
+                            ips.isEmpty() -> lastWhy = if (ans.ipv4.isEmpty()) "no A record for $qd"
+                                else "unusable A for $qd: ${ans.ipv4.take(2).joinToString()}"
+                            resolved == null -> resolved = DnsStage.Resolved(qd, ips)
+                        }
+                    }
+                    val f = freshAnswer
+                    if (f != null) {
+                        if (domains.isEmpty()) return f
+                        resolved?.let { return it }
                     }
                 }
             }
         }
     }
 
-    /** SOCKS5 CONNECT to [ip]:443 + TLS handshake. null = OK, else the reason. */
+    /** SOCKS5 CONNECT to [ip]:443 + TLS handshake. null = OK, else a short reason ([ProbeErrors]). */
     private fun tlsVia(ip: String, sni: String, budgetMs: Int): String? {
         val raw = Socket()
         try {
@@ -180,16 +252,14 @@ class AppPathProbe(
             out.write(Socks5.connectRequest(InetAddress.getByName(ip).address, 443))
             out.flush()
             val rep = Socks5.readReply(inp)
-            if (rep.rep != 0) return "connect refused (rep=${rep.rep})"
+            if (rep.rep != 0) return "socks connect: ${Socks5.replyName(rep.rep)}"
             val factory = tlsFactory ?: (SSLSocketFactory.getDefault() as SSLSocketFactory)
             val tls = factory.createSocket(raw, sni, 443, true) as SSLSocket
             tls.soTimeout = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1)
             tls.use { it.startHandshake() }
             return null
-        } catch (e: Socks5.Refused) {
-            return e.message ?: "socks refused"
         } catch (e: Exception) {
-            return "${e.javaClass.simpleName}: ${e.message}"
+            return ProbeErrors.reason(e)
         } finally {
             runCatching { raw.close() }
         }
@@ -218,158 +288,8 @@ data class AppPathReport(
 }
 
 sealed class DnsStage {
-    data class Resolved(val domain: String, val ips: List<String>) : DnsStage()
+    /** [rcode] matters only for an uncached-name-only check (NOERROR or NXDOMAIN). */
+    data class Resolved(val domain: String, val ips: List<String>, val rcode: Int = 0) : DnsStage()
     data class Failed(val why: String) : DnsStage()
     data class Unsupported(val why: String) : DnsStage()
-}
-
-/** Minimal DNS wire format (RFC 1035): A query builder + response parser. */
-object DnsWire {
-    const val TYPE_A = 1
-    const val CLASS_IN = 1
-
-    data class Answer(val id: Int, val rcode: Int, val ipv4: List<String>)
-
-    fun buildQuery(id: Int, name: String, qtype: Int = TYPE_A): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        out.write(id ushr 8 and 0xFF); out.write(id and 0xFF)
-        out.write(0x01); out.write(0x00)           // RD
-        out.write(0); out.write(1)                 // QDCOUNT
-        repeat(6) { out.write(0) }                 // AN/NS/AR
-        for (label in name.trimEnd('.').split('.')) {
-            val b = label.toByteArray(Charsets.US_ASCII)
-            require(b.isNotEmpty() && b.size <= 63) { "bad label in $name" }
-            out.write(b.size); out.write(b)
-        }
-        out.write(0)
-        out.write(qtype ushr 8 and 0xFF); out.write(qtype and 0xFF)
-        out.write(0); out.write(CLASS_IN)
-        return out.toByteArray()
-    }
-
-    /** null = not a well-formed DNS response. */
-    fun parseResponse(buf: ByteArray, off: Int = 0, len: Int = buf.size - off): Answer? {
-        if (len < 12 || off < 0 || off + len > buf.size) return null
-        val end = off + len
-        fun u8(i: Int) = buf[i].toInt() and 0xFF
-        fun u16(i: Int) = (u8(i) shl 8) or u8(i + 1)
-        val id = u16(off)
-        val flags = u16(off + 2)
-        if (flags and 0x8000 == 0) return null      // QR=0: a query, not a response
-        val rcode = flags and 0x0F
-        val qd = u16(off + 4)
-        val an = u16(off + 6)
-        var p = off + 12
-        repeat(qd) {
-            p = skipName(buf, p, end)
-            if (p < 0 || p + 4 > end) return null
-            p += 4
-        }
-        val ips = ArrayList<String>()
-        repeat(an) {
-            p = skipName(buf, p, end)
-            if (p < 0 || p + 10 > end) return null
-            val type = u16(p); val cls = u16(p + 2); val rdlen = u16(p + 8)
-            p += 10
-            if (p + rdlen > end) return null
-            if (type == TYPE_A && cls == CLASS_IN && rdlen == 4) {
-                ips.add("${u8(p)}.${u8(p + 1)}.${u8(p + 2)}.${u8(p + 3)}")
-            }
-            p += rdlen
-        }
-        return Answer(id, rcode, ips)
-    }
-
-    /** Position after the (possibly compressed) name at [start], or -1. */
-    private fun skipName(buf: ByteArray, start: Int, end: Int): Int {
-        var p = start
-        while (p < end) {
-            val b = buf[p].toInt() and 0xFF
-            when {
-                b == 0 -> return p + 1
-                b and 0xC0 == 0xC0 -> return if (p + 2 <= end) p + 2 else -1
-                b and 0xC0 != 0 -> return -1
-                else -> p += 1 + b
-            }
-        }
-        return -1
-    }
-
-    /** An answer an app could actually connect to (not 0.0.0.0/8, loopback, or link-local). */
-    fun isUsableIpv4(ip: String): Boolean {
-        val first = ip.substringBefore('.').toIntOrNull() ?: return false
-        if (first == 0 || first == 127) return false
-        if (ip.startsWith("169.254.")) return false
-        return true
-    }
-}
-
-/** Minimal SOCKS5 client pieces (RFC 1928 / RFC 1929). */
-object Socks5 {
-    class Refused(msg: String) : IOException(msg)
-    data class Reply(val rep: Int, val host: String, val port: Int)
-
-    fun greet(inp: DataInputStream, out: OutputStream, user: String, pass: String) {
-        val auth = user.isNotEmpty()
-        out.write(if (auth) byteArrayOf(5, 1, 2) else byteArrayOf(5, 1, 0))
-        out.flush()
-        val ver = inp.readUnsignedByte()
-        val method = inp.readUnsignedByte()
-        if (ver != 5) throw Refused("not socks5 (ver=$ver)")
-        when (method) {
-            0 -> return
-            2 -> {
-                if (!auth) throw Refused("socks wants auth")
-                val u = user.toByteArray(); val p = pass.toByteArray()
-                out.write(byteArrayOf(1, u.size.toByte()) + u + byteArrayOf(p.size.toByte()) + p)
-                out.flush()
-                inp.readUnsignedByte()
-                val st = inp.readUnsignedByte()
-                if (st != 0) throw Refused("socks auth rejected")
-            }
-            else -> throw Refused("socks method 0x${method.toString(16)}")
-        }
-    }
-
-    fun udpAssociateRequest(): ByteArray = byteArrayOf(5, 3, 0, 1, 0, 0, 0, 0, 0, 0)
-
-    fun connectRequest(ipv4: ByteArray, port: Int): ByteArray {
-        require(ipv4.size == 4)
-        return byteArrayOf(5, 1, 0, 1) + ipv4 + byteArrayOf((port ushr 8).toByte(), port.toByte())
-    }
-
-    fun readReply(inp: DataInputStream): Reply {
-        val ver = inp.readUnsignedByte()
-        if (ver != 5) throw Refused("bad reply ver=$ver")
-        val rep = inp.readUnsignedByte()
-        inp.readUnsignedByte()
-        val host = readAddr(inp, inp.readUnsignedByte())
-        val port = inp.readUnsignedShort()
-        return Reply(rep, host, port)
-    }
-
-    private fun readAddr(inp: DataInputStream, atyp: Int): String = when (atyp) {
-        1 -> ByteArray(4).also { inp.readFully(it) }.joinToString(".") { (it.toInt() and 0xFF).toString() }
-        4 -> InetAddress.getByAddress(ByteArray(16).also { inp.readFully(it) }).hostAddress ?: "::"
-        3 -> String(ByteArray(inp.readUnsignedByte()).also { inp.readFully(it) }, Charsets.US_ASCII)
-        else -> throw Refused("bad atyp=$atyp")
-    }
-
-    /** SOCKS5 UDP request header for an IPv4 destination (FRAG=0). */
-    fun udpHeader(ipv4: ByteArray, port: Int): ByteArray {
-        require(ipv4.size == 4)
-        return byteArrayOf(0, 0, 0, 1) + ipv4 + byteArrayOf((port ushr 8).toByte(), port.toByte())
-    }
-
-    /** Offset of the payload in a SOCKS5 UDP datagram, or -1 (malformed / fragmented). */
-    fun udpPayloadOffset(buf: ByteArray, len: Int): Int {
-        if (len < 4 || buf[2].toInt() != 0) return -1
-        val off = when (buf[3].toInt() and 0xFF) {
-            1 -> 4 + 4 + 2
-            4 -> 4 + 16 + 2
-            3 -> if (len < 5) return -1 else 4 + 1 + (buf[4].toInt() and 0xFF) + 2
-            else -> return -1
-        }
-        return if (off <= len) off else -1
-    }
 }
