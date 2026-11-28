@@ -45,6 +45,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.myappvpn.R
 import com.myappvpn.data.model.ServerProfile
+import com.myappvpn.service.AppPathHealth
 import com.myappvpn.service.MyVpnService
 import com.myappvpn.service.VpnState
 import com.myappvpn.ui.components.*
@@ -68,6 +69,7 @@ fun HomeScreen(
     val pinnedServer by viewModel.pinnedServer.collectAsStateWithLifecycle()
     val activeServer by viewModel.activeServer.collectAsStateWithLifecycle()
     val switching by viewModel.switching.collectAsStateWithLifecycle()
+    val appPathHealth by viewModel.appPathHealth.collectAsStateWithLifecycle()
     val hotspotInfo by viewModel.hotspotInfo.collectAsStateWithLifecycle()
     val openfluxEnabled by viewModel.openfluxEnabled.collectAsStateWithLifecycle()
     val openfluxHost by viewModel.openfluxHost.collectAsStateWithLifecycle()
@@ -185,20 +187,32 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 // Status text
+                // App-path health refines CONNECTING/CONNECTED (only CHECKING / NO_INTERNET show).
+                val statusHealth = when {
+                    vpnState == VpnState.CONNECTING && appPathHealth == AppPathHealth.CHECKING -> AppPathHealth.CHECKING
+                    vpnState == VpnState.CONNECTED && (appPathHealth == AppPathHealth.CHECKING ||
+                        appPathHealth == AppPathHealth.NO_INTERNET) -> appPathHealth
+                    else -> AppPathHealth.UNKNOWN
+                }
                 AnimatedContent(
-                    targetState = vpnState,
+                    targetState = vpnState to statusHealth,
                     transitionSpec = {
                         fadeIn() + slideInVertically() togetherWith
                         fadeOut() + slideOutVertically()
                     },
                     label = "status",
                     modifier = Modifier.fillMaxWidth()
-                ) { state ->
+                ) { (state, health) ->
                     Text(
                         text = stringResource(
                             when (state) {
-                                VpnState.CONNECTED -> R.string.home_status_connected
-                                VpnState.CONNECTING -> R.string.home_status_connecting
+                                VpnState.CONNECTED -> when (health) {
+                                    AppPathHealth.CHECKING -> R.string.home_status_connected_checking
+                                    AppPathHealth.NO_INTERNET -> R.string.home_status_no_internet
+                                    else -> R.string.home_status_connected
+                                }
+                                VpnState.CONNECTING -> if (health == AppPathHealth.CHECKING)
+                                    R.string.home_status_checking else R.string.home_status_connecting
                                 VpnState.DISCONNECTING -> R.string.home_status_disconnecting
                                 VpnState.BLOCKED -> R.string.home_status_blocked
                                 VpnState.ERROR -> R.string.home_status_error
@@ -206,7 +220,7 @@ fun HomeScreen(
                             }
                         ),
                         color = when (state) {
-                            VpnState.CONNECTED -> AetherConnected
+                            VpnState.CONNECTED -> if (health == AppPathHealth.NO_INTERNET) AetherConnecting else AetherConnected
                             VpnState.CONNECTING -> AetherConnecting
                             VpnState.BLOCKED -> AetherConnecting
                             VpnState.ERROR -> AetherDisconnected
@@ -229,6 +243,7 @@ fun HomeScreen(
                     activeServer = activeServer,
                     vpnState = vpnState,
                     switching = switching,
+                    appPathHealth = appPathHealth,
                     openfluxEnabled = openfluxEnabled,
                     openfluxHost = openfluxHost,
                     openfluxIsDemo = openfluxIsDemo,
@@ -404,6 +419,7 @@ private fun ModeCard(
     activeServer: ServerProfile?,
     vpnState: VpnState,
     switching: Boolean,
+    appPathHealth: AppPathHealth,
     openfluxEnabled: Boolean,
     openfluxHost: String,
     openfluxIsDemo: Boolean,
@@ -443,6 +459,7 @@ private fun ModeCard(
                     activeServer = activeServer,
                     vpnState = vpnState,
                     switching = switching,
+                    appPathHealth = appPathHealth,
                     onSelectAuto = onSelectAuto,
                     onSelectManual = onSelectManual,
                     onOpenServers = onOpenServers
@@ -459,6 +476,7 @@ private fun ColumnScope.ModeCardContent(
     activeServer: ServerProfile?,
     vpnState: VpnState,
     switching: Boolean,
+    appPathHealth: AppPathHealth,
     onSelectAuto: () -> Unit,
     onSelectManual: () -> Unit,
     onOpenServers: () -> Unit
@@ -622,6 +640,64 @@ private fun ColumnScope.ModeCardContent(
                     color = AetherCyan,
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+        }
+    }
+
+    // ── Tunnel up, but the apps' path (DNS / TLS) fails: say so; manual → offer the way out,
+    //    Auto → the service is already moving to other servers ──
+    if (vpnState == VpnState.CONNECTED && appPathHealth == AppPathHealth.NO_INTERNET && !switching) {
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "⚠",
+                color = AetherConnecting,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.clearAndSetSemantics { }
+            )
+            Text(
+                text = stringResource(
+                    if (autoMode) R.string.home_no_internet_auto else R.string.home_no_internet_manual
+                ),
+                color = AetherConnecting,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (!autoMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = onOpenServers,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.home_pick_other_server),
+                        color = AetherCyan,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                TextButton(
+                    onClick = onSelectAuto,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.home_switch_to_auto),
+                        color = AetherCyan,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }

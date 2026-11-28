@@ -39,6 +39,13 @@
     <string name="home_status_blocked">连接中断，流量仍受保护，正在重新连接…</string>
     <string name="home_status_error">连接错误</string>
     <string name="home_status_disconnected">未受保护</string>
+    <!-- App-path check (DNS via the tunnel + TLS): tunnel up ≠ apps have internet -->
+    <string name="home_status_checking">正在检查网络访问…</string>
+    <string name="home_status_connected_checking">已连接，正在检查…</string>
+    <string name="home_status_no_internet">已连接，但无法上网</string>
+    <string name="home_no_internet_manual">通过此服务器无法访问互联网</string>
+    <string name="home_no_internet_auto">通过此服务器无法访问互联网，正在尝试其他服务器</string>
+    <string name="home_pick_other_server">其他服务器</string>
     <string name="home_hotspot_title">正在通过热点共享</string>
     <string name="home_hotspot_subtitle">HTTP %1$s:%2$d · 点按查看说明</string>
     <string name="home_mode_auto">自动</string>

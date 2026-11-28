@@ -91,6 +91,9 @@ class HomeViewModel @Inject constructor(
     /** True while the service is applying a live mode/server switch. */
     val switching: StateFlow<Boolean> = MyVpnService.switching
 
+    /** Do apps get internet through the tunnel (app-path check)? See [AppPathHealth]. */
+    val appPathHealth: StateFlow<com.myappvpn.service.AppPathHealth> = MyVpnService.appPathHealth
+
     /** Live hotspot-sharing endpoints (null = not sharing in this session). */
     val hotspotInfo: StateFlow<HotspotInfo?> = MyVpnService.hotspotInfo
 
