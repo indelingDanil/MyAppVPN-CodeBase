@@ -17,7 +17,18 @@ object ShareLinkSecrets {
     private val SECRET_KEYS = setOf(
         "pbk", "sid", "spx", "path", "servicename", "password", "obfs-password", "pass",
         "auth", "key", "publickey", "shortid", "seed", "mport", "pinsha256", "ech", "token",
+        "encryption", "spiderx", "privatekey", "secretkey", "user",
     )
+
+    /** Placeholder values that are no secret (VLESS `encryption=none`…): masking them would hit every "none" in the log. */
+    private val NOT_SECRET_VALUES = setOf("none", "auto", "zero", "/")
+
+    /** A secret value + its "."-separated parts (VLESS `mlkem768x25519plus.native.0rtt.<key>…`). */
+    private fun addSecret(secrets: MutableSet<String>, v: String) {
+        if (v.length < 4 || v.lowercase() in NOT_SECRET_VALUES) return
+        secrets += v
+        if (v.contains('.')) v.split('.').filter { it.length >= 24 }.forEach { secrets += it }
+    }
 
     fun extract(link: String): Extracted {
         val hosts = LinkedHashSet<String>()
@@ -44,6 +55,17 @@ object ShareLinkSecrets {
             secrets += userInfo
             secrets += decode(userInfo)
             userInfo.split(':').filter { it.isNotEmpty() }.forEach { secrets += it; secrets += decode(it) }
+            // SIP002 ss://BASE64URL(method:password)@host:port — the password is only in the decoded form.
+            if (link.startsWith("ss://", ignoreCase = true) && !decode(userInfo).contains(':')) {
+                // Raw / %-unescaped first: URLDecoder would turn a base64 '+' into a space.
+                val pct = userInfo.replace("%3D", "=", ignoreCase = true).replace("%2B", "+", ignoreCase = true).replace("%2F", "/", ignoreCase = true)
+                listOf(userInfo, pct, decode(userInfo)).firstNotNullOfOrNull { b64 ->
+                    legacySsDecode(b64)?.takeIf { it.contains(':') && it.none { c -> c.isISOControl() || c == '�' } }
+                }?.let { plain ->
+                    secrets += plain
+                    secrets += plain.substringAfter(':')
+                }
+            }
         }
         val hostPort = authority.substringAfterLast('@')
         val host = if (hostPort.startsWith("[")) hostPort.substringAfter('[').substringBefore(']')
@@ -56,7 +78,7 @@ object ShareLinkSecrets {
             params[k] = v
             when {
                 k in HOST_KEYS -> v.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { hosts += it }
-                k in SECRET_KEYS -> if (v.length >= 4 && v != "/") secrets += v
+                k in SECRET_KEYS -> addSecret(secrets, v)
             }
         }
         return Extracted(hosts, secrets.filter { it.length >= 4 }.toSet(), params)
@@ -80,7 +102,7 @@ object ShareLinkSecrets {
                 is JSONArray -> for (i in 0 until v.length()) walk(v.opt(i), key)
                 is String -> if (v.isNotBlank()) when (key) {
                     in JSON_HOST_KEYS -> v.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { hosts += it }
-                    in JSON_SECRET_KEYS -> if (v.length >= 4 && v != "/") secrets += v
+                    in JSON_SECRET_KEYS -> addSecret(secrets, v)
                     "flow", "alpn" -> params[key] = v
                     "fingerprint" -> params["fp"] = v
                 }

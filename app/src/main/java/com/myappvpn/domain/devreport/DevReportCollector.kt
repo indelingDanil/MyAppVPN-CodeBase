@@ -239,8 +239,8 @@ object DevReportCollector {
         sb.appendLine(
             L("Private DNS: ", "Private DNS: ") +
                 (pdMode ?: L("режим не читается", "mode unreadable")) +
-                (pdSpec?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "") +
-                "; " + L("активен: ", "active: ") + yn(lpPdActive) + (lpPdName?.let { ", " + L("строгий: ", "strict: ") + it } ?: "")
+                (pdSpec?.takeIf { it.isNotBlank() }?.let { " (" + ReportSanitizer.describeDnsHostname(it) + ")" } ?: "") +
+                "; " + L("активен: ", "active: ") + yn(lpPdActive) + (lpPdName?.let { ", " + L("строгий: ", "strict: ") + ReportSanitizer.describeDnsHostname(it) } ?: "")
         )
         if (underlying != null) {
             sb.appendLine(L("Сеть под VPN: ", "Underlying network: ") + underlying.transport +
@@ -252,7 +252,7 @@ object DevReportCollector {
         }
         if (vpnNet != null) {
             sb.appendLine(L("Сеть VPN: ", "VPN network: ") + L("проверена: ", "validated: ") + yn(vpnNet.validated))
-            sb.appendLine("  DNS: " + dnsList(vpnNet.lp) + (vpnPdName?.let { "; Private DNS: $it" } ?: ""))
+            sb.appendLine("  DNS: " + dnsList(vpnNet.lp) + (vpnPdName?.let { "; Private DNS: " + ReportSanitizer.describeDnsHostname(it) } ?: ""))
             sb.appendLine("  IPv6: " + yn(hasIpv6(vpnNet.lp)))
         } else {
             sb.appendLine(L("Сеть VPN: нет", "VPN network: none"))
@@ -390,23 +390,38 @@ object DevReportCollector {
         return parts.joinToString(", ")
     }
 
-    /** "https://1.1.1.1/dns-query", "8.8.8.8:53", custom DoH with a path → host + "/…" (may hold an ID). */
+    /**
+     * "https://1.1.1.1/dns-query", "8.8.8.8:53". A custom DoH path → "/…" (may hold an ID); a
+     * personal resolver host / IP is masked ([ReportSanitizer.describeDnsHostname]).
+     */
     fun describeDnsEntry(address: String, port: Int?): String {
         val a = address.trim()
         val shown = if (a.contains("://")) {
             val scheme = a.substringBefore("://")
             val rest = a.substringAfter("://")
-            val host = rest.substringBefore('/')
-            val path = rest.substring(host.length)
-            "$scheme://$host" + when (path) { "", "/" -> ""; "/dns-query" -> path; else -> "/…" }
-        } else a
+            val hostPort = rest.substringBefore('/')
+            val path = rest.substring(hostPort.length)
+            "$scheme://" + describeHostPort(hostPort) + when (path) { "", "/" -> ""; "/dns-query" -> path; else -> "/…" }
+        } else describeHostPort(a)
         return if (port != null) "$shown:$port" else shown
+    }
+
+    /** "host", "host:853", "[v6]:853", bare "v6" → host part through describeDnsHostname. */
+    private fun describeHostPort(hp: String): String {
+        val (host, suffix) = when {
+            hp.startsWith("[") -> hp.substringAfter('[').substringBefore(']') to hp.substringAfter(']', "")
+            hp.count { it == ':' } == 1 -> hp.substringBefore(':') to ":" + hp.substringAfter(':')
+            else -> hp to ""
+        }
+        // In a URL a bare tag reads better than "domain a1b2…".
+        val shown = ReportSanitizer.describeDnsHostname(host).let { if (it.startsWith("domain ")) "<" + it.removePrefix("domain ") + ">" else it }
+        return (if (hp.startsWith("[") && !shown.startsWith("<")) "[$shown]" else shown) + suffix
     }
 
     private fun dnsList(lp: LinkProperties?): String {
         val dns = lp?.dnsServers.orEmpty()
         if (dns.isEmpty()) return "—"
-        return dns.joinToString { it.hostAddress ?: "?" }
+        return dns.joinToString { ReportSanitizer.maskIp(it.hostAddress ?: "?") }
     }
 
     private fun hasIpv6(lp: LinkProperties?): Boolean? {
